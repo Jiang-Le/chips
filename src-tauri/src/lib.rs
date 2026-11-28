@@ -17,6 +17,7 @@ use tauri::{
     menu::{MenuBuilder, MenuItem, SubmenuBuilder},
     Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder,
 };
+use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
 struct AppState {
@@ -655,6 +656,14 @@ fn create_runtime_plugin(app: tauri::AppHandle, name: String) -> Result<NativeTe
 }
 
 #[tauri::command]
+fn reveal_runtime_plugin_directory(app: tauri::AppHandle) -> Result<(), String> {
+    let declaration = runtime_plugin_dir(&app)?.join("chips-plugin.d.ts");
+    app.opener()
+        .reveal_item_in_dir(declaration)
+        .map_err(|error| format!("无法在文件管理器中打开插件目录: {error}"))
+}
+
+#[tauri::command]
 fn watch_runtime_plugins(
     window: WebviewWindow,
     app: tauri::AppHandle,
@@ -943,6 +952,7 @@ pub fn run() {
             delete_recovery_snapshot,
             list_runtime_plugins,
             create_runtime_plugin,
+            reveal_runtime_plugin_directory,
             watch_runtime_plugins,
         ])
         .run(tauri::generate_context!())

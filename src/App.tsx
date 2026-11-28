@@ -317,6 +317,14 @@ export function App() {
     }
   }, [notify]);
 
+  const showPluginDirectory = useCallback(async () => {
+    try {
+      await revealPluginDirectory();
+    } catch (error) {
+      notify(`打开插件目录失败 · ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }, [notify]);
+
   const openNative = useCallback(async (file: NativeTextFile) => {
     const existing = documentsRef.current.find((document) => document.path === file.path);
     if (existing) {
@@ -741,11 +749,11 @@ export function App() {
         case "plugin_commands": openCommandPalette(); break;
         case "create_plugin": openPluginCreator(); break;
         case "reload_plugins": void reloadPlugins(true); break;
-        case "open_plugin_directory": void revealPluginDirectory(runtimePlugins.directory); break;
+        case "open_plugin_directory": void showPluginDirectory(); break;
       }
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
-  }, [closeDocument, commandEntries, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, runCommand, runtimePlugins.directory, saveById, splitEditor, toggleSidebar]);
+  }, [closeDocument, commandEntries, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, runCommand, saveById, showPluginDirectory, splitEditor, toggleSidebar]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1024,13 +1032,13 @@ export function App() {
           shortcutOverrides={shortcutOverrides}
           runtimePluginCount={runtimePlugins.plugins.length}
           errors={runtimePlugins.errors}
-          pluginDirectoryAvailable={Boolean(runtimePlugins.directory)}
+          pluginDirectoryAvailable={isTauri}
           searchRequest={commandSearchRequest}
           onRun={runCommand}
           onClose={closeCommandPalette}
           onCreatePlugin={openPluginCreator}
           onReloadPlugins={() => void reloadPlugins(true)}
-          onOpenPluginDirectory={() => void revealPluginDirectory(runtimePlugins.directory)}
+          onOpenPluginDirectory={() => void showPluginDirectory()}
           onBindShortcut={bindCommandShortcut}
           onMessage={notify}
         />

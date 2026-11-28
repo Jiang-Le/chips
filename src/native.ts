@@ -2,7 +2,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
 import type {
   EditorDocument,
   NativeDirectoryListing,
@@ -110,8 +109,9 @@ export async function onRuntimePluginsChanged(callback: () => void): Promise<Unl
   return listen("runtime-plugins-changed", callback);
 }
 
-export async function revealPluginDirectory(path: string): Promise<void> {
-  if (isTauri && path) await openPath(path);
+export async function revealPluginDirectory(): Promise<void> {
+  if (!isTauri) throw new Error("请在 Tauri 桌面窗口中打开插件目录");
+  await invoke("reveal_runtime_plugin_directory");
 }
 
 export async function saveRecoverySnapshot(document: EditorDocument): Promise<void> {
