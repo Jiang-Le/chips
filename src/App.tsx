@@ -21,6 +21,7 @@ import { buildOutline, languageFromName } from "./editor/languages";
 import {
   chooseAndReadFile,
   chooseDirectory,
+  createRuntimePlugin,
   createWindow,
   deleteRecoverySnapshot,
   isTauri,
@@ -38,8 +39,15 @@ import {
   watchRuntimePluginDirectory,
 } from "./native";
 import { staticPlugins } from "./plugins";
+import { CommandPalette, type PluginCommandEntry } from "./plugins/CommandPalette";
 import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
 import type { EditorCommand, PluginContext } from "./plugins/sdk";
+import {
+  canonicalizeShortcut,
+  effectiveCommandShortcut,
+  shortcutFromKeyboardEvent,
+  type CommandShortcutOverrides,
+} from "./plugins/shortcuts";
 import type {
   CursorInfo,
   EditorDocument,
@@ -55,6 +63,23 @@ import type {
 
 const RECENT_KEY = "chips.recent-files.v1";
 const PREFS_KEY = "chips.preferences.v1";
+const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
+const RESERVED_COMMAND_SHORTCUTS = new Set([
+  "Mod+N",
+  "Mod+Shift+N",
+  "Mod+O",
+  "Mod+Shift+O",
+  "Mod+S",
+  "Mod+Shift+S",
+  "Mod+W",
+  "Mod+Z",
+  "Mod+Shift+Z",
+  "Mod+F",
+  "Mod+G",
+  "Mod+Shift+P",
+  "Mod+Backslash",
+  "Alt+Z",
+]);
 const emptyCursor: CursorInfo = { line: 1, column: 1, selections: 1, selectedCharacters: 0 };
 
 function newId(): string {
@@ -152,6 +177,13 @@ export function App() {
   const [gotoOpen, setGotoOpen] = useState(false);
   const [gotoLine, setGotoLine] = useState("");
   const [commandMenu, setCommandMenu] = useState(false);
+  const [commandSearchRequest, setCommandSearchRequest] = useState(0);
+  const [shortcutOverrides, setShortcutOverrides] = useState<CommandShortcutOverrides>(() => (
+    storedJson<CommandShortcutOverrides>(COMMAND_SHORTCUTS_KEY, {})
+  ));
+  const [newPluginOpen, setNewPluginOpen] = useState(false);
+  const [newPluginName, setNewPluginName] = useState("");
+  const [creatingPlugin, setCreatingPlugin] = useState(false);
   const [toast, setToast] = useState<string>();
   const [externalPath, setExternalPath] = useState<string>();
   const [comparison, setComparison] = useState<{ left: string; right: string }>();
@@ -184,13 +216,36 @@ export function App() {
   const activeDocument = documents.find((document) => document.id === activeId) ?? documents[0];
   const outline = useMemo(() => buildOutline(activeDocument.content, activeDocument.language), [activeDocument.content, activeDocument.language]);
   const activePlugins = useMemo(() => [...staticPlugins, ...runtimePlugins.plugins], [runtimePlugins.plugins]);
-  const commands = useMemo(() => activePlugins.flatMap((plugin) => plugin.commands ?? []), [activePlugins]);
+  const commandEntries = useMemo<PluginCommandEntry[]>(() => activePlugins.flatMap((plugin) => (
+    (plugin.commands ?? []).map((command) => ({
+      key: `${plugin.id}:${command.id}`,
+      pluginId: plugin.id,
+      pluginName: plugin.name,
+      command,
+    }))
+  )), [activePlugins]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(undefined), 2400);
   }, []);
+
+  const openCommandPalette = useCallback(() => {
+    setCommandSearchRequest(0);
+    setCommandMenu(true);
+  }, []);
+
+  const closeCommandPalette = useCallback(() => {
+    setCommandMenu(false);
+    setCommandSearchRequest(0);
+  }, []);
+
+  const openPluginCreator = useCallback(() => {
+    closeCommandPalette();
+    setNewPluginName("");
+    setNewPluginOpen(true);
+  }, [closeCommandPalette]);
 
   const updateDocument = useCallback((id: string, updater: (document: EditorDocument) => EditorDocument) => {
     setDocuments((current) => current.map((document) => document.id === id ? updater(document) : document));
@@ -295,6 +350,23 @@ export function App() {
       notify(`打开失败 · ${String(error)}`);
     }
   }, [notify, openNative]);
+
+  const submitNewPlugin = useCallback(async () => {
+    if (creatingPlugin || !newPluginName.trim()) return;
+    setCreatingPlugin(true);
+    try {
+      const file = await createRuntimePlugin(newPluginName);
+      await openNative(file);
+      await reloadPlugins();
+      setNewPluginOpen(false);
+      setNewPluginName("");
+      notify(`已创建插件 · ${file.path.split(/[\\/]/).slice(-2, -1)[0] ?? file.name}`);
+    } catch (error) {
+      notify(`创建插件失败 · ${String(error)}`);
+    } finally {
+      setCreatingPlugin(false);
+    }
+  }, [creatingPlugin, newPluginName, notify, openNative, reloadPlugins]);
 
   const openDirectory = useCallback(async () => {
     try {
@@ -419,9 +491,47 @@ export function App() {
 
   const runCommand = useCallback((command: EditorCommand) => {
     if (command.isEnabled && !command.isEnabled(pluginContext)) return;
-    void command.run(pluginContext);
-    setCommandMenu(false);
-  }, [pluginContext]);
+    void Promise.resolve().then(() => command.run(pluginContext)).catch((error) => {
+      notify(`命令执行失败 · ${error instanceof Error ? error.message : String(error)}`);
+    });
+    closeCommandPalette();
+  }, [closeCommandPalette, notify, pluginContext]);
+
+  const bindCommandShortcut = useCallback((commandKey: string, shortcut: string | null): boolean => {
+    const target = commandEntries.find((entry) => entry.key === commandKey);
+    if (!target) return false;
+    const canonical = shortcut ? canonicalizeShortcut(shortcut) : undefined;
+    const defaultShortcut = canonicalizeShortcut(target.command.shortcut);
+    if (canonical && RESERVED_COMMAND_SHORTCUTS.has(canonical) && canonical !== defaultShortcut) {
+      notify("该快捷键已被 Chips 菜单命令使用，请选择其他组合");
+      return false;
+    }
+
+    const conflict = canonical ? commandEntries.find((entry) => (
+      entry.key !== commandKey
+      && effectiveCommandShortcut(entry.command, entry.key, shortcutOverrides) === canonical
+    )) : undefined;
+
+    setShortcutOverrides((current) => {
+      const next = { ...current };
+      if (canonical) {
+        if (conflict) {
+          next[conflict.key] = null;
+        }
+        next[commandKey] = canonical;
+      } else {
+        next[commandKey] = null;
+      }
+      localStorage.setItem(COMMAND_SHORTCUTS_KEY, JSON.stringify(next));
+      return next;
+    });
+    if (canonical && conflict) {
+      notify(`已绑定“${target.command.label}”，并从“${conflict.command.label}”移除相同快捷键`);
+    } else {
+      notify(canonical ? `已绑定快捷键 · ${target.command.label}` : `已清除快捷键 · ${target.command.label}`);
+    }
+    return true;
+  }, [commandEntries, notify, shortcutOverrides]);
 
   const reloadExternal = useCallback(async () => {
     if (!externalPath) return;
@@ -506,6 +616,23 @@ export function App() {
   }, [activePlugins, pluginContext]);
 
   useEffect(() => {
+    const onCommandShortcut = (event: KeyboardEvent) => {
+      if (event.repeat || commandMenu || newPluginOpen || gotoOpen) return;
+      const shortcut = shortcutFromKeyboardEvent(event);
+      if (!shortcut || (isTauri && RESERVED_COMMAND_SHORTCUTS.has(shortcut))) return;
+      const entry = commandEntries.find((candidate) => (
+        effectiveCommandShortcut(candidate.command, candidate.key, shortcutOverrides) === shortcut
+      ));
+      if (!entry || (entry.command.isEnabled && !entry.command.isEnabled(pluginContext))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      runCommand(entry.command);
+    };
+    window.addEventListener("keydown", onCommandShortcut, true);
+    return () => window.removeEventListener("keydown", onCommandShortcut, true);
+  }, [commandEntries, commandMenu, gotoOpen, newPluginOpen, pluginContext, runCommand, shortcutOverrides]);
+
+  useEffect(() => {
     if (!tabMenu) return;
     const closeMenu = () => setTabMenu(undefined);
     const closeOnEscape = (event: KeyboardEvent) => {
@@ -586,7 +713,11 @@ export function App() {
         case "close_tab": if (currentDocumentId) void closeDocument(currentGroup.id, currentDocumentId); break;
         case "undo": if (view) undo(view); break;
         case "redo": if (view) redo(view); break;
-        case "find": if (view) { openSearchPanel(view); view.focus(); } break;
+        case "find": {
+          if (commandMenu) setCommandSearchRequest((current) => current + 1);
+          else if (view) { openSearchPanel(view); view.focus(); }
+          break;
+        }
         case "goto_line": setGotoOpen(true); break;
         case "sidebar_files": toggleSidebar("files"); break;
         case "sidebar_outline": toggleSidebar("outline"); break;
@@ -598,22 +729,23 @@ export function App() {
         case "toggle_word_wrap": setPreferences((current) => ({ ...current, wordWrap: !current.wordWrap })); break;
         case "toggle_auto_save": setPreferences((current) => ({ ...current, autoSave: !current.autoSave })); break;
         case "format_document": {
-          const format = commands.find((item) => item.id === "format-document");
-          if (format) runCommand(format);
+          const format = commandEntries.find((item) => item.command.id === "format-document");
+          if (format) runCommand(format.command);
           break;
         }
         case "compare_document": {
-          const compare = commands.find((item) => item.id === "compare-with-next-tab");
-          if (compare) runCommand(compare);
+          const compare = commandEntries.find((item) => item.command.id === "compare-with-next-tab");
+          if (compare) runCommand(compare.command);
           break;
         }
-        case "plugin_commands": setCommandMenu(true); break;
+        case "plugin_commands": openCommandPalette(); break;
+        case "create_plugin": openPluginCreator(); break;
         case "reload_plugins": void reloadPlugins(true); break;
         case "open_plugin_directory": void revealPluginDirectory(runtimePlugins.directory); break;
       }
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
-  }, [closeDocument, commands, createNewDocument, openDirectory, openFile, reloadPlugins, runCommand, runtimePlugins.directory, saveById, splitEditor, toggleSidebar]);
+  }, [closeDocument, commandEntries, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, runCommand, runtimePlugins.directory, saveById, splitEditor, toggleSidebar]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -623,7 +755,8 @@ export function App() {
       const key = event.key.toLowerCase();
       const currentGroup = getEditorGroup(workspaceRef.current);
       const currentDocumentId = currentGroup.activeDocumentId;
-      if (key === "o" && event.shiftKey) { event.preventDefault(); void openDirectory(); }
+      if (key === "p" && event.shiftKey) { event.preventDefault(); openCommandPalette(); }
+      else if (key === "o" && event.shiftKey) { event.preventDefault(); void openDirectory(); }
       else if (key === "o") { event.preventDefault(); void openFile(); }
       else if (key === "n") { event.preventDefault(); createNewDocument(); }
       else if (key === "s" && currentDocumentId) { event.preventDefault(); void saveById(currentDocumentId, event.shiftKey); }
@@ -632,7 +765,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeDocument, createNewDocument, openDirectory, openFile, saveById, splitEditor]);
+  }, [closeDocument, createNewDocument, openCommandPalette, openDirectory, openFile, saveById, splitEditor]);
 
   const setEncoding = async (encoding: TextEncoding) => {
     if (activeDocument.path && !activeDocument.dirty) {
@@ -884,15 +1017,45 @@ export function App() {
         <button role="menuitem" onClick={() => splitEditor("right", tabMenu.groupId, tabMenu.documentId)}><span>向右拆分</span><kbd>→</kbd></button>
       </div>}
 
-      {commandMenu && <div className="modal-scrim command-scrim" onMouseDown={() => setCommandMenu(false)}>
-        <section className="command-palette" role="dialog" aria-modal="true" aria-label="扩展命令" onMouseDown={(event) => event.stopPropagation()}>
-          <header><div><strong>扩展命令</strong><span>{runtimePlugins.plugins.length} 个动态插件</span></div><button onClick={() => setCommandMenu(false)}>×</button></header>
-          <div className="command-list">
-            {commands.map((command) => <button key={command.id} disabled={command.isEnabled ? !command.isEnabled(pluginContext) : false} onClick={() => runCommand(command)}><span>{command.label}</span><small>{command.shortcut}</small></button>)}
-          </div>
-          <footer><button onClick={() => void reloadPlugins(true)}>重新加载插件</button><button disabled={!runtimePlugins.directory} onClick={() => void revealPluginDirectory(runtimePlugins.directory)}>打开插件目录</button></footer>
-          {runtimePlugins.errors.length > 0 && <div className="plugin-errors">{runtimePlugins.errors.map((error) => <small key={error.file}><b>{error.file}</b>{error.message}</small>)}</div>}
-        </section>
+      {commandMenu && <div className="modal-scrim command-scrim" onMouseDown={closeCommandPalette}>
+        <CommandPalette
+          commands={commandEntries}
+          context={pluginContext}
+          shortcutOverrides={shortcutOverrides}
+          runtimePluginCount={runtimePlugins.plugins.length}
+          errors={runtimePlugins.errors}
+          pluginDirectoryAvailable={Boolean(runtimePlugins.directory)}
+          searchRequest={commandSearchRequest}
+          onRun={runCommand}
+          onClose={closeCommandPalette}
+          onCreatePlugin={openPluginCreator}
+          onReloadPlugins={() => void reloadPlugins(true)}
+          onOpenPluginDirectory={() => void revealPluginDirectory(runtimePlugins.directory)}
+          onBindShortcut={bindCommandShortcut}
+          onMessage={notify}
+        />
+      </div>}
+
+      {newPluginOpen && <div className="modal-scrim" onMouseDown={() => { if (!creatingPlugin) setNewPluginOpen(false); }}>
+        <form
+          className="plugin-create-dialog"
+          onSubmit={(event) => { event.preventDefault(); void submitNewPlugin(); }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <header><strong>新建插件</strong><button type="button" disabled={creatingPlugin} onClick={() => setNewPluginOpen(false)} aria-label="关闭">×</button></header>
+          <label htmlFor="new-plugin-name">插件名称</label>
+          <input
+            id="new-plugin-name"
+            autoFocus
+            maxLength={80}
+            value={newPluginName}
+            onChange={(event) => setNewPluginName(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Escape" && !creatingPlugin) setNewPluginOpen(false); }}
+            placeholder="例如 Markdown 辅助工具"
+          />
+          <p>Chips 将创建独立插件目录和 index.ts，并立即在编辑器中打开。</p>
+          <footer><button type="button" disabled={creatingPlugin} onClick={() => setNewPluginOpen(false)}>取消</button><button className="primary" type="submit" disabled={creatingPlugin || !newPluginName.trim()}>{creatingPlugin ? "正在创建…" : "创建并编辑"}</button></footer>
+        </form>
       </div>}
 
       {gotoOpen && <div className="modal-scrim" onMouseDown={() => setGotoOpen(false)}><form className="goto-dialog" onSubmit={(event) => { event.preventDefault(); goto(gotoLine); }} onMouseDown={(event) => event.stopPropagation()}><label>跳转到行</label><input autoFocus inputMode="numeric" value={gotoLine} onChange={(event) => setGotoLine(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setGotoOpen(false); }} placeholder={`1 – ${editorViews.current.get(`${activeGroup.id}:${activeId}`)?.state.doc.lines ?? 1}`} /><small>Enter 跳转 · Esc 关闭</small></form></div>}

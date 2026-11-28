@@ -38,9 +38,18 @@ cd src-tauri && cargo check
 
 ## 动态 TypeScript 插件
 
-在“扩展命令”菜单中点击“打开目录”，把 `.ts`、`.js` 或 `.mjs` 插件放入该目录。应用启动时加载插件，文件保存、创建或删除后会自动热重载，也可以在菜单中手动点击“重新加载”。应用无需重新构建。
+每个动态插件使用一个独立目录，入口文件为 `index.ts`、`index.js` 或 `index.mjs`。应用启动时加载插件，目录中的文件保存、创建或删除后会自动热重载，也可以在菜单中手动点击“重新加载”。应用无需重新构建。
 
-首次打开插件目录会生成 `chips-plugin.d.ts` 和 `selection-tools.ts.disabled`。将示例重命名为 `selection-tools.ts` 即可启用。插件默认导出 `definePlugin()` 的结果。
+在“扩展”菜单或扩展命令面板中点击“新建插件”，输入名称后，Chips 会创建插件目录及 `index.ts`，并直接在编辑器标签页中打开。首次打开插件目录还会生成 `chips-plugin.d.ts` 和禁用的 `selection-tools.disabled` 示例目录。移除目录名末尾的 `.disabled` 即可启用示例。插件默认导出 `definePlugin()` 的结果。
+
+```text
+plugins/
+  chips-plugin.d.ts
+  my-plugin/
+    index.ts
+```
+
+使用 `Cmd/Ctrl + Shift + P` 打开扩展命令面板。上下键移动选择，输入编号定位命令，Enter 执行，`Cmd/Ctrl + F` 搜索。点击命令右侧的“绑定”后按下组合键即可保存用户快捷键，Delete 清除绑定，Esc 取消录入。
 
 ```ts
 import { definePlugin } from "../sdk";
@@ -74,6 +83,6 @@ export default definePlugin({
 
 - `src/editor/` 包含 CodeMirror 状态、语言支持、主题和差异视图
 - `src/plugins/` 包含插件 SDK、内置插件和运行时加载器
-- `examples/plugins/` 包含动态插件示例和类型声明
+- `examples/plugins/` 包含目录式动态插件示例和类型声明
 - `src/native.ts` 是前端原生命令边界
 - `src-tauri/src/lib.rs` 负责编码、保存、监听、恢复和窗口管理

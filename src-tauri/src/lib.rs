@@ -87,6 +87,13 @@ struct RuntimePluginSource {
 struct RuntimePluginListing {
     directory: String,
     sources: Vec<RuntimePluginSource>,
+    errors: Vec<RuntimePluginIssue>,
+}
+
+#[derive(Serialize)]
+struct RuntimePluginIssue {
+    file: String,
+    message: String,
 }
 
 fn modified_millis(path: &Path) -> Result<u64, String> {
@@ -372,11 +379,14 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("无法创建插件类型声明: {error}"))?;
     }
 
-    let example = directory.join("selection-tools.ts.disabled");
+    let example_directory = directory.join("selection-tools.disabled");
+    let example = example_directory.join("index.ts");
     if !example.exists() {
+        fs::create_dir_all(&example_directory)
+            .map_err(|error| format!("无法创建插件示例目录: {error}"))?;
         fs::write(
             &example,
-            include_str!("../../examples/plugins/selection-tools.ts"),
+            include_str!("../../examples/plugins/selection-tools/index.ts"),
         )
         .map_err(|error| format!("无法创建插件示例: {error}"))?;
     }
@@ -384,43 +394,264 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 fn is_runtime_plugin(path: &Path) -> bool {
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("");
+    if file_name.ends_with(".d.ts") {
+        return false;
+    }
     matches!(
         path.extension().and_then(|extension| extension.to_str()),
         Some("ts" | "js" | "mjs")
     )
 }
 
-#[tauri::command]
-fn list_runtime_plugins(app: tauri::AppHandle) -> Result<RuntimePluginListing, String> {
-    let directory = runtime_plugin_dir(&app)?;
-    let mut paths = fs::read_dir(&directory)
+fn disabled_runtime_plugin_extension(path: &Path) -> Option<&'static str> {
+    let file_name = path.file_name().and_then(|value| value.to_str())?;
+    if file_name.ends_with(".ts.disabled") {
+        Some("ts")
+    } else if file_name.ends_with(".js.disabled") {
+        Some("js")
+    } else if file_name.ends_with(".mjs.disabled") {
+        Some("mjs")
+    } else {
+        None
+    }
+}
+
+fn runtime_plugin_entry(directory: &Path) -> Option<PathBuf> {
+    ["index.ts", "index.js", "index.mjs"]
+        .iter()
+        .map(|name| directory.join(name))
+        .find(|path| path.is_file())
+}
+
+fn plugin_directory_name(name: &str) -> String {
+    let mut result = String::new();
+    let mut pending_separator = false;
+    for character in name.trim().chars() {
+        if character.is_alphanumeric() {
+            if pending_separator && !result.is_empty() {
+                result.push('-');
+            }
+            result.extend(character.to_lowercase());
+            pending_separator = false;
+        } else if !result.is_empty() {
+            pending_separator = true;
+        }
+    }
+    if result.is_empty() {
+        "plugin".to_string()
+    } else {
+        result
+    }
+}
+
+fn unique_plugin_directory(root: &Path, preferred_name: &str) -> PathBuf {
+    let mut sequence = 1;
+    loop {
+        let name = if sequence == 1 {
+            preferred_name.to_string()
+        } else {
+            format!("{preferred_name}-{sequence}")
+        };
+        let candidate = root.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        sequence += 1;
+    }
+}
+
+fn unique_disabled_plugin_directory(root: &Path, preferred_name: &str) -> PathBuf {
+    let mut sequence = 1;
+    loop {
+        let name = if sequence == 1 {
+            format!("{preferred_name}.disabled")
+        } else {
+            format!("{preferred_name}-{sequence}.disabled")
+        };
+        let candidate = root.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        sequence += 1;
+    }
+}
+
+fn migrate_legacy_runtime_plugins(directory: &Path) -> Result<(), String> {
+    let mut legacy_files = fs::read_dir(directory)
         .map_err(|error| format!("无法读取插件目录: {error}"))?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && is_runtime_plugin(path))
+        .filter(|path| {
+            path.is_file()
+                && (is_runtime_plugin(path) || disabled_runtime_plugin_extension(path).is_some())
+        })
         .collect::<Vec<_>>();
-    paths.sort();
+    legacy_files.sort();
 
-    let mut sources = Vec::with_capacity(paths.len());
-    for path in paths {
-        let source = fs::read_to_string(&path)
-            .map_err(|error| format!("无法读取插件 {}: {error}", path.display()))?;
-        sources.push(RuntimePluginSource {
-            name: path
+    for source in legacy_files {
+        let disabled_extension = disabled_runtime_plugin_extension(&source);
+        let stem = if disabled_extension.is_some() {
+            source
                 .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("plugin.ts")
-                .to_string(),
-            path: path.to_string_lossy().into_owned(),
-            source,
-            modified_millis: modified_millis(&path)?,
+                .and_then(|value| value.to_str())
+                .and_then(|value| value.strip_suffix(".disabled"))
+                .and_then(|value| Path::new(value).file_stem())
+                .and_then(|value| value.to_str())
+                .unwrap_or("plugin")
+        } else {
+            source
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("plugin")
+        };
+        let preferred_name = plugin_directory_name(stem);
+        let plugin_directory = if disabled_extension.is_some() {
+            unique_disabled_plugin_directory(directory, &preferred_name)
+        } else {
+            unique_plugin_directory(directory, &preferred_name)
+        };
+        fs::create_dir(&plugin_directory)
+            .map_err(|error| format!("无法迁移插件 {}: {error}", source.display()))?;
+        let extension = disabled_extension.unwrap_or_else(|| {
+            source
+                .extension()
+                .and_then(|value| value.to_str())
+                .unwrap_or("ts")
         });
+        let target = plugin_directory.join(format!("index.{extension}"));
+        if let Err(rename_error) = fs::rename(&source, &target) {
+            if let Err(copy_error) = fs::copy(&source, &target) {
+                let _ = fs::remove_dir(&plugin_directory);
+                return Err(format!(
+                    "无法迁移插件 {}: {rename_error}; {copy_error}",
+                    source.display()
+                ));
+            }
+            if let Err(error) = fs::remove_file(&source) {
+                let _ = fs::remove_file(&target);
+                let _ = fs::remove_dir(&plugin_directory);
+                return Err(format!("无法移除旧插件 {}: {error}", source.display()));
+            }
+        }
     }
+    Ok(())
+}
+
+fn collect_runtime_plugin_sources(
+    directory: &Path,
+) -> Result<(Vec<RuntimePluginSource>, Vec<RuntimePluginIssue>), String> {
+    let mut plugin_directories = fs::read_dir(directory)
+        .map_err(|error| format!("无法读取插件目录: {error}"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("");
+            path.is_dir() && !name.starts_with('.') && !name.ends_with(".disabled")
+        })
+        .collect::<Vec<_>>();
+    plugin_directories.sort();
+
+    let mut sources = Vec::new();
+    let mut errors = Vec::new();
+    for plugin_directory in plugin_directories {
+        let directory_name = plugin_directory
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("plugin")
+            .to_string();
+        let Some(path) = runtime_plugin_entry(&plugin_directory) else {
+            errors.push(RuntimePluginIssue {
+                file: directory_name,
+                message: "缺少入口文件 index.ts、index.js 或 index.mjs".to_string(),
+            });
+            continue;
+        };
+        let entry_name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("index.ts");
+        match fs::read_to_string(&path) {
+            Ok(source) => match modified_millis(&path) {
+                Ok(modified_millis) => sources.push(RuntimePluginSource {
+                    name: format!("{directory_name}/{entry_name}"),
+                    path: path.to_string_lossy().into_owned(),
+                    source,
+                    modified_millis,
+                }),
+                Err(message) => errors.push(RuntimePluginIssue {
+                    file: directory_name,
+                    message,
+                }),
+            },
+            Err(error) => errors.push(RuntimePluginIssue {
+                file: directory_name,
+                message: format!("无法读取入口文件: {error}"),
+            }),
+        }
+    }
+    Ok((sources, errors))
+}
+
+fn create_runtime_plugin_files(directory: &Path, name: &str) -> Result<PathBuf, String> {
+    let display_name = name.trim();
+    if display_name.is_empty() {
+        return Err("请输入插件名称".to_string());
+    }
+    if display_name.chars().count() > 80 {
+        return Err("插件名称不能超过 80 个字符".to_string());
+    }
+
+    let preferred_name = plugin_directory_name(display_name);
+    let plugin_directory = unique_plugin_directory(directory, &preferred_name);
+    fs::create_dir(&plugin_directory).map_err(|error| format!("无法创建插件目录: {error}"))?;
+    let directory_name = plugin_directory
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(&preferred_name);
+    let plugin_id = format!("local.{}", directory_name.replace('-', "."));
+    let serialized_name = serde_json::to_string(display_name)
+        .map_err(|error| format!("无法生成插件名称: {error}"))?;
+    let serialized_id =
+        serde_json::to_string(&plugin_id).map_err(|error| format!("无法生成插件 ID: {error}"))?;
+    let source = format!(
+        "import {{ definePlugin }} from \"@chips/plugin\";\n\nexport default definePlugin({{\n  id: {serialized_id},\n  name: {serialized_name},\n  commands: [{{\n    id: \"hello\",\n    label: \"显示插件通知\",\n    run(context) {{\n      context.notify({serialized_name} + \" 已运行\");\n    }},\n  }}],\n}});\n"
+    );
+    let entry = plugin_directory.join("index.ts");
+    if let Err(error) = fs::write(&entry, source) {
+        let _ = fs::remove_dir_all(&plugin_directory);
+        return Err(format!("无法创建插件入口文件: {error}"));
+    }
+    Ok(entry)
+}
+
+#[tauri::command]
+fn list_runtime_plugins(app: tauri::AppHandle) -> Result<RuntimePluginListing, String> {
+    let directory = runtime_plugin_dir(&app)?;
+    migrate_legacy_runtime_plugins(&directory)?;
+    let (sources, errors) = collect_runtime_plugin_sources(&directory)?;
 
     Ok(RuntimePluginListing {
         directory: directory.to_string_lossy().into_owned(),
         sources,
+        errors,
     })
+}
+
+#[tauri::command]
+fn create_runtime_plugin(app: tauri::AppHandle, name: String) -> Result<NativeTextFile, String> {
+    let directory = runtime_plugin_dir(&app)?;
+    let entry = create_runtime_plugin_files(&directory, &name)?;
+    read_text_file(
+        entry.to_string_lossy().into_owned(),
+        Some("utf-8".to_string()),
+    )
 }
 
 #[tauri::command]
@@ -440,10 +671,14 @@ fn watch_runtime_plugins(
     }
 
     let event_window = window.clone();
+    let watched_directory = directory.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
         if let Ok(event) = result {
-            let has_plugin_file = event.paths.iter().any(|path| is_runtime_plugin(path));
-            if has_plugin_file
+            let has_plugin_change = event
+                .paths
+                .iter()
+                .any(|path| path.starts_with(&watched_directory));
+            if has_plugin_change
                 && matches!(
                     event.kind,
                     EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
@@ -455,7 +690,7 @@ fn watch_runtime_plugins(
     })
     .map_err(|error| format!("无法创建插件监听器: {error}"))?;
     watcher
-        .watch(&directory, RecursiveMode::NonRecursive)
+        .watch(&directory, RecursiveMode::Recursive)
         .map_err(|error| format!("无法监听插件目录: {error}"))?;
     watchers.insert(key, watcher);
     Ok(())
@@ -635,13 +870,8 @@ pub fn run() {
                 .items(&[&split_up, &split_down, &split_left, &split_right])
                 .build()?;
 
-            let format_document = MenuItem::with_id(
-                handle,
-                "format_document",
-                "格式化文档",
-                true,
-                Some("Alt+Shift+F"),
-            )?;
+            let format_document =
+                MenuItem::with_id(handle, "format_document", "格式化文档", true, None::<&str>)?;
             let compare_document = MenuItem::with_id(
                 handle,
                 "compare_document",
@@ -656,6 +886,8 @@ pub fn run() {
                 true,
                 Some("CmdOrCtrl+Shift+P"),
             )?;
+            let create_plugin =
+                MenuItem::with_id(handle, "create_plugin", "新建插件…", true, None::<&str>)?;
             let reload_plugins =
                 MenuItem::with_id(handle, "reload_plugins", "重新加载插件", true, None::<&str>)?;
             let open_plugin_directory = MenuItem::with_id(
@@ -668,7 +900,7 @@ pub fn run() {
             let extension_menu = SubmenuBuilder::new(handle, "扩展")
                 .items(&[&format_document, &compare_document, &plugin_commands])
                 .separator()
-                .items(&[&reload_plugins, &open_plugin_directory])
+                .items(&[&create_plugin, &reload_plugins, &open_plugin_directory])
                 .build()?;
 
             let window_menu = SubmenuBuilder::new(handle, "窗口")
@@ -710,6 +942,7 @@ pub fn run() {
             list_recovery_snapshots,
             delete_recovery_snapshot,
             list_runtime_plugins,
+            create_runtime_plugin,
             watch_runtime_plugins,
         ])
         .run(tauri::generate_context!())
@@ -755,5 +988,68 @@ mod tests {
 
         let file = read_text_file(file_path.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(file.content, "arbitrary extension");
+    }
+
+    #[test]
+    fn migrates_flat_plugins_and_lists_directory_entries() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::write(
+            temporary.path().join("chips-plugin.d.ts"),
+            "declare module '@chips/plugin' {}",
+        )
+        .unwrap();
+        fs::write(
+            temporary.path().join("legacy-tool.ts"),
+            "export default {};",
+        )
+        .unwrap();
+
+        let modern = temporary.path().join("modern-tool");
+        fs::create_dir(&modern).unwrap();
+        fs::write(modern.join("index.js"), "export default {};").unwrap();
+
+        let disabled = temporary.path().join("disabled-tool.disabled");
+        fs::create_dir(&disabled).unwrap();
+        fs::write(disabled.join("index.ts"), "export default {};").unwrap();
+        fs::write(
+            temporary.path().join("paused-tool.js.disabled"),
+            "export default {};",
+        )
+        .unwrap();
+
+        fs::create_dir(temporary.path().join("missing-entry")).unwrap();
+
+        migrate_legacy_runtime_plugins(temporary.path()).unwrap();
+        assert!(temporary.path().join("chips-plugin.d.ts").is_file());
+        assert!(!temporary.path().join("legacy-tool.ts").exists());
+        assert!(temporary.path().join("legacy-tool/index.ts").is_file());
+        assert!(!temporary.path().join("paused-tool.js.disabled").exists());
+        assert!(temporary
+            .path()
+            .join("paused-tool.disabled/index.js")
+            .is_file());
+
+        let (sources, errors) = collect_runtime_plugin_sources(temporary.path()).unwrap();
+        let names = sources
+            .iter()
+            .map(|source| source.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["legacy-tool/index.ts", "modern-tool/index.js"]);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].file, "missing-entry");
+    }
+
+    #[test]
+    fn creates_unique_directory_plugin_templates() {
+        let temporary = tempfile::tempdir().unwrap();
+        let first = create_runtime_plugin_files(temporary.path(), "我的 Plugin").unwrap();
+        let second = create_runtime_plugin_files(temporary.path(), "我的 Plugin").unwrap();
+
+        assert_eq!(first, temporary.path().join("我的-plugin/index.ts"));
+        assert_eq!(second, temporary.path().join("我的-plugin-2/index.ts"));
+        let source = fs::read_to_string(first).unwrap();
+        assert!(source.contains("id: \"local.我的.plugin\""));
+        assert!(source.contains("name: \"我的 Plugin\""));
+        assert!(source.contains("context.notify(\"我的 Plugin\" + \" 已运行\")"));
     }
 }

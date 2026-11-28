@@ -88,11 +88,17 @@ export interface RuntimePluginSource {
 export interface RuntimePluginListing {
   directory: string;
   sources: RuntimePluginSource[];
+  errors: Array<{ file: string; message: string }>;
 }
 
 export async function listRuntimePluginSources(): Promise<RuntimePluginListing> {
-  if (!isTauri) return { directory: "", sources: [] };
+  if (!isTauri) return { directory: "", sources: [], errors: [] };
   return invoke<RuntimePluginListing>("list_runtime_plugins");
+}
+
+export async function createRuntimePlugin(name: string): Promise<NativeTextFile> {
+  if (!isTauri) throw new Error("请在 Tauri 桌面窗口中创建插件");
+  return invoke<NativeTextFile>("create_runtime_plugin", { name });
 }
 
 export async function watchRuntimePluginDirectory(): Promise<void> {

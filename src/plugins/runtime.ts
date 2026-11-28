@@ -76,7 +76,7 @@ let revision = 0;
 export async function loadRuntimePlugins(): Promise<RuntimePluginResult> {
   const listing = await listRuntimePluginSources();
   const plugins: ChipsPlugin[] = [];
-  const errors: RuntimePluginError[] = [];
+  const errors: RuntimePluginError[] = [...listing.errors];
   const ids = new Set<string>();
 
   for (const source of listing.sources) {
