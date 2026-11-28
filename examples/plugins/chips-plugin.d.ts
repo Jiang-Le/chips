@@ -25,13 +25,30 @@ declare module "@chips/plugin" {
     language?: "text" | "markdown" | "json" | "javascript" | "python";
   }
 
+  export interface PluginEditorOptions {
+    readOnly?: boolean;
+  }
+
+  export interface PluginView {
+    key: string;
+    title: string;
+    subtitle?: string;
+    mount(
+      container: HTMLElement,
+      context: PluginContext,
+    ): void | (() => void) | Promise<void | (() => void)>;
+  }
+
   export interface PluginContext {
     getActiveDocument(): EditorDocument;
     getDocuments(): readonly EditorDocument[];
     getEditorView(documentId?: string): EditorView | undefined;
+    getDocumentExtensions(documentId: string, options?: PluginEditorOptions): Extension[];
     updateDocument(documentId: string, updater: (document: EditorDocument) => EditorDocument): void;
     openDocument(document: PluginDocument): void;
-    openComparison(leftDocumentId: string, rightDocumentId: string): void;
+    onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
+    openView(view: PluginView): void;
+    closeView(key?: string): void;
     notify(message: string): void;
   }
 
@@ -55,13 +72,17 @@ declare module "@chips/plugin" {
     Compartment: any;
     Decoration: any;
     EditorSelection: any;
+    EditorState: any;
     EditorView: any;
     Facet: any;
     keymap: any;
+    MergeView: any;
     StateEffect: any;
     StateField: any;
     syntaxTree: any;
     ViewPlugin: any;
     WidgetType: any;
+    diff: any;
+    unifiedMergeView: any;
   };
 }

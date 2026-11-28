@@ -175,12 +175,13 @@ button { color: inherit; }
 .notification-card button { border: 0; border-radius: 5px; padding: 6px 9px; background: #303949; font-size: 10px; cursor: pointer; }
 .toast { position: fixed; z-index: 100; left: 50%; bottom: 38px; transform: translateX(-50%); padding: 8px 13px; border: 1px solid #3a4556; border-radius: 7px; background: #242c39; color: #dce4ef; box-shadow: 0 8px 30px #0009; font-size: 11px; }
 
-.compare-overlay { position: fixed; z-index: 60; inset: 42px 0 0; display: grid; grid-template-rows: 46px 1fr; background: #11151d; }
-.compare-overlay > header { display: flex; align-items: center; justify-content: space-between; padding: 0 15px; border-bottom: 1px solid #303949; background: #191f29; }
-.compare-overlay header div { display: flex; align-items: baseline; gap: 12px; }
-.compare-overlay header strong { font-size: 12px; }
-.compare-overlay header span { color: #788498; font-size: 11px; }
-.compare-overlay header button { border: 1px solid #3a4557; border-radius: 6px; background: #252d39; padding: 5px 11px; cursor: pointer; }
+.plugin-view-overlay { position: fixed; z-index: 60; inset: 42px 0 0; display: grid; grid-template-rows: 46px 1fr; background: #11151d; }
+.plugin-view-overlay > header { display: flex; align-items: center; justify-content: space-between; padding: 0 15px; border-bottom: 1px solid #303949; background: #191f29; }
+.plugin-view-overlay header div { display: flex; align-items: baseline; gap: 12px; }
+.plugin-view-overlay header strong { font-size: 12px; }
+.plugin-view-overlay header span { color: #788498; font-size: 11px; }
+.plugin-view-overlay header button { border: 1px solid #3a4557; border-radius: 6px; background: #252d39; padding: 5px 11px; cursor: pointer; }
+.plugin-view-content { min-width: 0; min-height: 0; overflow: auto; }
 .compare-view { min-height: 0; overflow: hidden; }
 .compare-view > .cm-mergeView { height: 100%; }
 .compare-view .cm-mergeViewEditors { height: 100%; }

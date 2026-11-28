@@ -1,4 +1,4 @@
-import { definePlugin, type ChipsPlugin } from "./sdk";
+import { codemirror, definePlugin, type ChipsPlugin } from "./sdk";
 import { pluginDevelopmentDocs } from "./pluginDevelopmentDocs";
 
 const formattingPlugin = definePlugin({
@@ -68,7 +68,52 @@ const comparePlugin = definePlugin({
         const active = context.getActiveDocument();
         const index = documents.findIndex((document) => document.id === active.id);
         const other = documents[(index + 1) % documents.length];
-        context.openComparison(active.id, other.id);
+        const viewKey = `chips.compare:${active.id}:${other.id}`;
+
+        context.openView({
+          key: viewKey,
+          title: "文本比较",
+          subtitle: `${active.name} ↔ ${other.name}`,
+          mount(container, viewContext) {
+            container.classList.add("compare-view");
+            const comparison = new codemirror.MergeView({
+              a: {
+                doc: active.content,
+                extensions: viewContext.getDocumentExtensions(active.id, { readOnly: true }),
+              },
+              b: {
+                doc: other.content,
+                extensions: viewContext.getDocumentExtensions(other.id, { readOnly: true }),
+              },
+              parent: container,
+              highlightChanges: true,
+              gutter: true,
+              collapseUnchanged: { margin: 3, minSize: 4 },
+            });
+
+            const updateEditor = (editor: typeof comparison.a, content: string) => {
+              const current = editor.state.doc.toString();
+              if (current === content) return;
+              editor.dispatch({ changes: { from: 0, to: current.length, insert: content } });
+            };
+            const unsubscribe = viewContext.onDocumentsChanged((currentDocuments) => {
+              const currentActive = currentDocuments.find((document) => document.id === active.id);
+              const currentOther = currentDocuments.find((document) => document.id === other.id);
+              if (!currentActive || !currentOther) {
+                viewContext.closeView(viewKey);
+                return;
+              }
+              updateEditor(comparison.a, currentActive.content);
+              updateEditor(comparison.b, currentOther.content);
+            });
+
+            return () => {
+              unsubscribe();
+              comparison.destroy();
+              container.classList.remove("compare-view");
+            };
+          },
+        });
       },
     },
   ],

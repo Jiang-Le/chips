@@ -1,8 +1,5 @@
 import { transform } from "sucrase";
-import { Compartment, EditorSelection, Facet, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from "@codemirror/view";
-import { syntaxTree } from "@codemirror/language";
-import type { ChipsPlugin } from "./sdk";
+import { codemirror, definePlugin, type ChipsPlugin } from "./sdk";
 import { listRuntimePluginSources, type RuntimePluginSource } from "../native";
 
 export interface RuntimePluginError {
@@ -19,20 +16,8 @@ export interface RuntimePluginResult {
 
 const chipsImport = /^\s*import(?:\s+type)?\s*\{[^}]*\}\s*from\s*["']@chips\/plugin["']\s*;?\s*$/gm;
 const runtimeApi = {
-  definePlugin: (plugin: ChipsPlugin) => plugin,
-  codemirror: {
-    Compartment,
-    Decoration,
-    EditorSelection,
-    EditorView,
-    Facet,
-    keymap,
-    StateEffect,
-    StateField,
-    syntaxTree,
-    ViewPlugin,
-    WidgetType,
-  },
+  definePlugin,
+  codemirror,
 };
 
 function compileSource(pluginSource: RuntimePluginSource): string {

@@ -1,5 +1,15 @@
-import type { Extension } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { syntaxTree } from "@codemirror/language";
+import { MergeView, diff, unifiedMergeView } from "@codemirror/merge";
+import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Facet,
+  StateEffect,
+  StateField,
+  type Extension,
+} from "@codemirror/state";
+import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from "@codemirror/view";
 import type { EditorDocument, LanguageId } from "../types";
 
 export interface PluginDocument {
@@ -9,13 +19,30 @@ export interface PluginDocument {
   language?: LanguageId;
 }
 
+export interface PluginEditorOptions {
+  readOnly?: boolean;
+}
+
+export interface PluginView {
+  key: string;
+  title: string;
+  subtitle?: string;
+  mount(
+    container: HTMLElement,
+    context: PluginContext,
+  ): void | (() => void) | Promise<void | (() => void)>;
+}
+
 export interface PluginContext {
   getActiveDocument(): EditorDocument;
   getDocuments(): readonly EditorDocument[];
   getEditorView(documentId?: string): EditorView | undefined;
+  getDocumentExtensions(documentId: string, options?: PluginEditorOptions): Extension[];
   updateDocument(documentId: string, updater: (document: EditorDocument) => EditorDocument): void;
   openDocument(document: PluginDocument): void;
-  openComparison(leftDocumentId: string, rightDocumentId: string): void;
+  onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
+  openView(view: PluginView): void;
+  closeView(key?: string): void;
   notify(message: string): void;
 }
 
@@ -38,3 +65,21 @@ export interface ChipsPlugin {
 export function definePlugin(plugin: ChipsPlugin): ChipsPlugin {
   return plugin;
 }
+
+export const codemirror = Object.freeze({
+  Compartment,
+  Decoration,
+  EditorSelection,
+  EditorState,
+  EditorView,
+  Facet,
+  keymap,
+  MergeView,
+  StateEffect,
+  StateField,
+  syntaxTree,
+  ViewPlugin,
+  WidgetType,
+  diff,
+  unifiedMergeView,
+});

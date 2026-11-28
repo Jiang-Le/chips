@@ -89,9 +89,12 @@ interface ChipsPlugin {
 - \`getActiveDocument()\` 获取当前文档。
 - \`getDocuments()\` 获取全部已打开文档。
 - \`getEditorView(documentId?)\` 获取当前或指定文档的 CodeMirror EditorView。
+- \`getDocumentExtensions(documentId, options?)\` 获取匹配文档语言和 Chips 主题的 CodeMirror 扩展。
 - \`updateDocument(documentId, updater)\` 更新文档内容或元数据。
 - \`openDocument({ key, name, content, language? })\` 在编辑器中打开虚拟文档。相同 key 会复用已有标签。
-- \`openComparison(leftDocumentId, rightDocumentId)\` 打开两个文档的比较视图。
+- \`onDocumentsChanged(listener)\` 监听打开文档及内容变化，并返回取消监听函数。
+- \`openView({ key, title, subtitle?, mount })\` 打开由插件完全挂载内容的自定义视图。
+- \`closeView(key?)\` 关闭当前自定义视图。
 - \`notify(message)\` 显示应用内通知。
 
 ## 打开虚拟文档
@@ -105,6 +108,97 @@ run(context) {
     language: "markdown",
   });
 }
+\`\`\`
+
+## 自定义视图
+
+\`openView\` 只提供视图容器和生命周期。插件可以挂载原生 DOM、Canvas、CodeMirror 或其他前端组件，自行决定数据处理和视觉呈现。\`mount\` 返回的函数会在视图关闭时执行。
+
+\`\`\`ts
+run(context) {
+  context.openView({
+    key: "example.custom-view",
+    title: "自定义视图",
+    subtitle: "由插件渲染",
+    mount(container) {
+      const message = document.createElement("div");
+      message.textContent = "这个区域完全由插件控制";
+      message.style.padding = "24px";
+      container.append(message);
+      return () => message.remove();
+    },
+  });
+}
+\`\`\`
+
+## 自定义标签页比较插件
+
+以下插件自行选择比较对象，使用公开的 CodeMirror MergeView 创建比较界面，并监听文档变化。Chips 宿主不包含专用的比较接口。
+
+\`\`\`ts
+import { codemirror, definePlugin } from "@chips/plugin";
+
+export default definePlugin({
+  id: "example.compare-tabs",
+  name: "自定义文档比较",
+  commands: [{
+    id: "compare-next",
+    label: "比较下一个标签页",
+    isEnabled(context) {
+      return context.getDocuments().length > 1;
+    },
+    run(context) {
+      const documents = context.getDocuments();
+      const left = context.getActiveDocument();
+      const index = documents.findIndex((document) => document.id === left.id);
+      const right = documents[(index + 1) % documents.length];
+      const key = \`example.compare:\${left.id}:\${right.id}\`;
+
+      context.openView({
+        key,
+        title: "自定义比较",
+        subtitle: \`\${left.name} ↔ \${right.name}\`,
+        mount(container, viewContext) {
+          const merge = new codemirror.MergeView({
+            a: {
+              doc: left.content,
+              extensions: viewContext.getDocumentExtensions(left.id, { readOnly: true }),
+            },
+            b: {
+              doc: right.content,
+              extensions: viewContext.getDocumentExtensions(right.id, { readOnly: true }),
+            },
+            parent: container,
+            highlightChanges: true,
+            gutter: true,
+          });
+
+          const replaceContent = (editor, content) => {
+            const current = editor.state.doc.toString();
+            if (current !== content) {
+              editor.dispatch({ changes: { from: 0, to: current.length, insert: content } });
+            }
+          };
+          const unsubscribe = viewContext.onDocumentsChanged((currentDocuments) => {
+            const currentLeft = currentDocuments.find((item) => item.id === left.id);
+            const currentRight = currentDocuments.find((item) => item.id === right.id);
+            if (!currentLeft || !currentRight) {
+              viewContext.closeView(key);
+              return;
+            }
+            replaceContent(merge.a, currentLeft.content);
+            replaceContent(merge.b, currentRight.content);
+          });
+
+          return () => {
+            unsubscribe();
+            merge.destroy();
+          };
+        },
+      });
+    },
+  }],
+});
 \`\`\`
 
 ## CodeMirror 扩展

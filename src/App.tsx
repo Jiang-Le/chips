@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { EditorSelection } from "@codemirror/state";
+import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { openSearchPanel } from "@codemirror/search";
 import { redo, undo } from "@codemirror/commands";
-import { CompareView } from "./editor/CompareView";
 import { EditorSurface } from "./editor/EditorSurface";
 import {
   activateDocumentInGroup,
@@ -17,7 +16,8 @@ import {
   type GroupLayout,
   type SplitDirection,
 } from "./editor/groups";
-import { buildOutline, languageFromName } from "./editor/languages";
+import { buildOutline, languageExtension, languageFromName } from "./editor/languages";
+import { chipsTheme } from "./editor/theme";
 import {
   chooseAndReadFile,
   chooseDirectory,
@@ -40,8 +40,9 @@ import {
 } from "./native";
 import { staticPlugins } from "./plugins";
 import { CommandPalette, type PluginCommandEntry } from "./plugins/CommandPalette";
+import { PluginViewHost } from "./plugins/PluginViewHost";
 import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
-import type { EditorCommand, PluginContext, PluginDocument } from "./plugins/sdk";
+import type { EditorCommand, PluginContext, PluginDocument, PluginEditorOptions, PluginView } from "./plugins/sdk";
 import {
   canonicalizeShortcut,
   effectiveCommandShortcut,
@@ -184,7 +185,7 @@ export function App() {
   const [creatingPlugin, setCreatingPlugin] = useState(false);
   const [toast, setToast] = useState<string>();
   const [externalPath, setExternalPath] = useState<string>();
-  const [comparison, setComparison] = useState<{ left: string; right: string }>();
+  const [pluginView, setPluginView] = useState<PluginView>();
   const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
   const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
@@ -202,7 +203,9 @@ export function App() {
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
   const toastTimer = useRef<number | undefined>(undefined);
   const pluginReloadTimer = useRef<number | undefined>(undefined);
+  const pluginRevision = useRef(0);
   const pluginDocumentIds = useRef(new Map<string, string>());
+  const documentListeners = useRef(new Set<(documents: readonly EditorDocument[]) => void>());
   const documentsRef = useRef(documents);
   const workspaceRef = useRef(workspace);
   const preferencesRef = useRef(preferences);
@@ -281,6 +284,30 @@ export function App() {
     activateDocument(document.id);
   }, [activateDocument]);
 
+  const getPluginDocumentExtensions = useCallback((documentId: string, options?: PluginEditorOptions): Extension[] => {
+    const document = documentsRef.current.find((candidate) => candidate.id === documentId);
+    if (!document) throw new Error(`找不到文档 ${documentId}`);
+    return [
+      chipsTheme,
+      languageExtension(document.language),
+      ...(options?.readOnly ? [EditorState.readOnly.of(true)] : []),
+    ];
+  }, []);
+
+  const subscribeToDocuments = useCallback((listener: (documents: readonly EditorDocument[]) => void) => {
+    documentListeners.current.add(listener);
+    return () => documentListeners.current.delete(listener);
+  }, []);
+
+  const openPluginView = useCallback((view: PluginView) => setPluginView(view), []);
+  const closePluginView = useCallback((key?: string) => {
+    setPluginView((current) => !key || current?.key === key ? undefined : current);
+  }, []);
+  const handlePluginViewError = useCallback((error: unknown) => {
+    notify(`插件视图失败 · ${error instanceof Error ? error.message : String(error)}`);
+    setPluginView(undefined);
+  }, [notify]);
+
   const splitEditor = useCallback((direction: SplitDirection = "right", groupId?: string, documentId?: string) => {
     setWorkspace((current) => {
       const targetGroup = getEditorGroup(current, groupId ?? current.activeGroupId);
@@ -314,11 +341,14 @@ export function App() {
       }
       return undefined;
     },
+    getDocumentExtensions: getPluginDocumentExtensions,
     updateDocument,
     openDocument: openPluginDocument,
-    openComparison: (leftDocumentId, rightDocumentId) => setComparison({ left: leftDocumentId, right: rightDocumentId }),
+    onDocumentsChanged: subscribeToDocuments,
+    openView: openPluginView,
+    closeView: closePluginView,
     notify,
-  }), [notify, openPluginDocument, updateDocument]);
+  }), [closePluginView, getPluginDocumentExtensions, notify, openPluginDocument, openPluginView, subscribeToDocuments, updateDocument]);
 
   const reloadPlugins = useCallback(async (announce = false) => {
     try {
@@ -582,6 +612,16 @@ export function App() {
   }, [preferences]);
 
   useEffect(() => {
+    documentListeners.current.forEach((listener) => {
+      try {
+        listener(documents);
+      } catch (error) {
+        notify(`插件文档监听失败 · ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  }, [documents, notify]);
+
+  useEffect(() => {
     void listRecoverySnapshots().then((items) => {
       setRecovery(items);
     });
@@ -604,6 +644,13 @@ export function App() {
       void unlistenPromise.then((unlisten) => unlisten());
     };
   }, [reloadPlugins]);
+
+  useEffect(() => {
+    if (pluginRevision.current !== 0 && pluginRevision.current !== runtimePlugins.revision) {
+      setPluginView(undefined);
+    }
+    pluginRevision.current = runtimePlugins.revision;
+  }, [runtimePlugins.revision]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -786,11 +833,6 @@ export function App() {
     }
     updateDocument(activeDocument.id, (current) => ({ ...current, encoding, dirty: true }));
   };
-
-  const compareDocuments = comparison ? {
-    left: documents.find((document) => document.id === comparison.left),
-    right: documents.find((document) => document.id === comparison.right),
-  } : undefined;
 
   const showTabMenu = (event: React.MouseEvent, groupId: string, documentId: string) => {
     event.preventDefault();
@@ -1061,7 +1103,12 @@ export function App() {
 
       {externalPath && <div className="notification-card"><div><strong>文件已在外部修改</strong><span>{shortPath(externalPath)}</span></div><button onClick={() => setExternalPath(undefined)}>保留当前版本</button><button className="primary" onClick={() => void reloadExternal()}>重新加载</button></div>}
 
-      {comparison && compareDocuments?.left && compareDocuments.right && <div className="compare-overlay"><header><div><strong>文本比较</strong><span>{compareDocuments.left.name} ↔ {compareDocuments.right.name}</span></div><button onClick={() => setComparison(undefined)}>关闭</button></header><CompareView left={compareDocuments.left} right={compareDocuments.right} /></div>}
+      {pluginView && <PluginViewHost
+        view={pluginView}
+        context={pluginContext}
+        onClose={() => closePluginView(pluginView.key)}
+        onError={handlePluginViewError}
+      />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
