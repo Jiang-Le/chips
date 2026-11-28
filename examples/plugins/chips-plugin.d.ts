@@ -1,0 +1,59 @@
+declare module "@chips/plugin" {
+  export type Extension = unknown;
+  export interface EditorView {
+    state: any;
+    dispatch(...specs: any[]): void;
+    focus(): void;
+  }
+
+  export interface EditorDocument {
+    id: string;
+    name: string;
+    path?: string;
+    content: string;
+    encoding: "utf-8" | "gb2312" | "latin1";
+    lineEnding: "LF" | "CRLF";
+    language: "text" | "markdown" | "json" | "javascript" | "python";
+    dirty: boolean;
+    lastModified?: number;
+  }
+
+  export interface PluginContext {
+    getActiveDocument(): EditorDocument;
+    getDocuments(): readonly EditorDocument[];
+    getEditorView(documentId?: string): EditorView | undefined;
+    updateDocument(documentId: string, updater: (document: EditorDocument) => EditorDocument): void;
+    openComparison(leftDocumentId: string, rightDocumentId: string): void;
+    notify(message: string): void;
+  }
+
+  export interface ChipsPlugin {
+    id: string;
+    name: string;
+    commands?: Array<{
+      id: string;
+      label: string;
+      shortcut?: string;
+      isEnabled?: (context: PluginContext) => boolean;
+      run(context: PluginContext): void | Promise<void>;
+    }>;
+    editorExtensions?: (document: EditorDocument) => Extension[];
+    activate?: (context: PluginContext) => void | (() => void);
+  }
+
+  export function definePlugin(plugin: ChipsPlugin): ChipsPlugin;
+
+  export const codemirror: {
+    Compartment: any;
+    Decoration: any;
+    EditorSelection: any;
+    EditorView: any;
+    Facet: any;
+    keymap: any;
+    StateEffect: any;
+    StateField: any;
+    syntaxTree: any;
+    ViewPlugin: any;
+    WidgetType: any;
+  };
+}

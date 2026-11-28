@@ -1,0 +1,76 @@
+import { definePlugin, type ChipsPlugin } from "./sdk";
+
+const formattingPlugin = definePlugin({
+  id: "chips.formatting",
+  name: "内置格式化",
+  commands: [
+    {
+      id: "format-document",
+      label: "格式化文档",
+      shortcut: "⇧⌥F",
+      run(context) {
+        const document = context.getActiveDocument();
+        let content = document.content;
+        if (document.language === "json") {
+          try {
+            content = `${JSON.stringify(JSON.parse(content), null, 2)}\n`;
+          } catch {
+            context.notify("JSON 无法解析，未执行格式化");
+            return;
+          }
+        } else {
+          content = content.split("\n").map((line) => line.replace(/[\t ]+$/g, "")).join("\n");
+        }
+        context.updateDocument(document.id, (current) => ({ ...current, content, dirty: true }));
+        context.notify("文档已格式化");
+      },
+    },
+    {
+      id: "convert-tabs-to-spaces",
+      label: "制表符转为空格",
+      run(context) {
+        const document = context.getActiveDocument();
+        context.updateDocument(document.id, (current) => ({
+          ...current,
+          content: current.content.replace(/\t/g, "  "),
+          dirty: true,
+        }));
+      },
+    },
+    {
+      id: "convert-spaces-to-tabs",
+      label: "行首空格转为制表符",
+      run(context) {
+        const document = context.getActiveDocument();
+        context.updateDocument(document.id, (current) => ({
+          ...current,
+          content: current.content.replace(/^(?: {2})+/gm, (spaces) => "\t".repeat(spaces.length / 2)),
+          dirty: true,
+        }));
+      },
+    },
+  ],
+});
+
+const comparePlugin = definePlugin({
+  id: "chips.compare",
+  name: "文档比较",
+  commands: [
+    {
+      id: "compare-with-next-tab",
+      label: "与下一个标签页比较",
+      isEnabled(context) {
+        return context.getDocuments().length > 1;
+      },
+      run(context) {
+        const documents = context.getDocuments();
+        const active = context.getActiveDocument();
+        const index = documents.findIndex((document) => document.id === active.id);
+        const other = documents[(index + 1) % documents.length];
+        context.openComparison(active.id, other.id);
+      },
+    },
+  ],
+});
+
+export const builtinPlugins: ChipsPlugin[] = [formattingPlugin, comparePlugin];

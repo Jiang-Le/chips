@@ -1,0 +1,78 @@
+# Chips
+
+Chips 是一个基于 Tauri 2、CodeMirror 6、React 和 TypeScript 的桌面文本编辑器原型。当前版本覆盖从打开文件、编辑、查找替换到原子保存、外部变更提醒和崩溃恢复的完整工作流。
+
+## 已实现
+
+- CodeMirror 原生光标、选区、双击选词、三击选行、Shift 扩选和多级撤销重做
+- `Cmd/Ctrl + 单击` 添加光标，`Cmd/Ctrl + D` 选择下一个相同内容，Alt 拖动列选择
+- 查找与替换、正则、大小写、全词、全部替换和匹配高亮
+- 自动换行、制表符转换、UTF-8、GB2312/GBK、Latin1 读写和编码切换
+- LF、CRLF 检测、显示和保存时统一
+- txt、Markdown、JSON、JavaScript/TypeScript、Python 高亮
+- 行号、当前行、括号匹配、自动配对、折叠、`Cmd/Ctrl + G` 跳行和文档大纲
+- 多标签页、多窗口、最近文件、另存为和系统文件对话框
+- 8 秒恢复快照，可开关的已命名文件自动保存
+- 原子文件写入和目录级原生文件监听
+- 双栏文本差异视图
+- 动态 TypeScript 插件 SDK、热加载、插件命令和 CodeMirror Extension 注入点
+
+系统剪切、复制和粘贴由 WebView 与 CodeMirror 接入系统剪贴板。系统剪贴板历史没有统一的跨平台 API，当前版本没有读取各平台的历史记录。
+
+## 运行
+
+需要 Node.js 20+ 和 Rust stable 1.90+。
+
+```bash
+npm install
+npm run tauri:dev
+```
+
+前端生产构建和 Rust 检查分别使用以下命令。
+
+```bash
+npm run build
+cd src-tauri && cargo check
+```
+
+## 动态 TypeScript 插件
+
+在“扩展命令”菜单中点击“打开目录”，把 `.ts`、`.js` 或 `.mjs` 插件放入该目录。应用启动时加载插件，文件保存、创建或删除后会自动热重载，也可以在菜单中手动点击“重新加载”。应用无需重新构建。
+
+首次打开插件目录会生成 `chips-plugin.d.ts` 和 `selection-tools.ts.disabled`。将示例重命名为 `selection-tools.ts` 即可启用。插件默认导出 `definePlugin()` 的结果。
+
+```ts
+import { definePlugin } from "../sdk";
+
+export default definePlugin({
+  id: "example.my-plugin",
+  name: "My Plugin",
+  commands: [{
+    id: "my-command",
+    label: "执行命令",
+    run(context) {
+      const document = context.getActiveDocument();
+      context.updateDocument(document.id, current => ({
+        ...current,
+        content: current.content.trim(),
+        dirty: true,
+      }));
+    },
+  }],
+  editorExtensions(document) {
+    return [];
+  },
+});
+```
+
+插件上下文提供当前文档、全部标签页、对应的 `EditorView`、文档事务更新、差异视图和通知接口。内置格式化与文本比较也使用这套接口。
+
+运行时插件可以使用 `@chips/plugin` 提供的类型和 `definePlugin`。当前加载器不会解析其他 npm 包的运行时导入。需要第三方库时，可以把依赖打包进单个 `.js` 或 `.mjs` 插件文件。
+
+## 代码结构
+
+- `src/editor/` 包含 CodeMirror 状态、语言支持、主题和差异视图
+- `src/plugins/` 包含插件 SDK、内置插件和运行时加载器
+- `examples/plugins/` 包含动态插件示例和类型声明
+- `src/native.ts` 是前端原生命令边界
+- `src-tauri/src/lib.rs` 负责编码、保存、监听、恢复和窗口管理

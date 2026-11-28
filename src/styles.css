@@ -1,0 +1,134 @@
+:root {
+  font-family: "Barlow", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #dce3ee;
+  background: #0e1117;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+html, body, #root { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+button, input, select { font: inherit; }
+button { color: inherit; }
+
+.app-shell { width: 100%; height: 100%; display: grid; grid-template-rows: 42px 1fr; background: #0e1117; }
+.titlebar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; border-bottom: 1px solid #242b37; background: #121720; user-select: none; cursor: grab; }
+.titlebar:active { cursor: grabbing; }
+.brand { display: flex; align-items: center; gap: 9px; padding-left: 18px; font-size: 11px; font-weight: 600; letter-spacing: .18em; color: #aab5c6; }
+.mac-titlebar .brand { padding-left: 78px; }
+.brand-mark { width: 21px; height: 21px; display: grid; place-items: center; border-radius: 5px; background: #f0b64f; color: #15110b; font: 600 12px "IBM Plex Mono"; box-shadow: 0 0 20px #efb44c33; }
+.document-title { text-align: center; font-size: 12px; color: #7e899b; }
+.titlebar-spacer { height: 100%; }
+
+.workbench { min-height: 0; display: grid; grid-template-columns: 46px 0 1fr; transition: grid-template-columns 180ms ease; }
+.workbench.sidebar-open { grid-template-columns: 46px minmax(190px, 218px) 1fr; }
+.activity-rail { background: #11151c; border-right: 1px solid #242b37; display: flex; flex-direction: column; align-items: center; gap: 7px; padding-top: 12px; }
+.activity-rail button { position: relative; width: 34px; height: 34px; border: 0; border-radius: 7px; background: transparent; color: #657085; font: 21px "IBM Plex Mono"; cursor: pointer; transition: background-color 160ms ease, color 160ms ease, transform 160ms ease; }
+.activity-rail button:hover { background: #1c222d; color: #c5cfdf; }
+.activity-rail button.active { background: #252e3b; color: #f0b64f; }
+.activity-rail button:active { transform: translateY(1px); }
+.activity-rail button:focus-visible { outline: 2px solid #d6a64e; outline-offset: 2px; }
+
+.sidebar { min-width: 0; visibility: hidden; background: #141922; border-right: 1px solid #242b37; overflow: hidden; opacity: 0; transition: opacity 120ms ease, visibility 0s linear 180ms; }
+.sidebar-open .sidebar { visibility: visible; opacity: 1; transition-delay: 0s; }
+.sidebar-heading { height: 45px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid #222a36; color: #8f9bae; font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase; }
+.sidebar-heading button { border: 0; border-radius: 5px; background: #252d3a; padding: 4px 8px; color: #b9c3d3; font-size: 10px; cursor: pointer; }
+.sidebar-heading small { color: #596579; }
+.sidebar-list { height: calc(100% - 45px); overflow: auto; padding: 7px; }
+.sidebar-list > button { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; border: 0; border-radius: 6px; background: transparent; padding: 8px 7px; text-align: left; cursor: pointer; }
+.sidebar-list > button:hover { background: #1c232e; }
+.sidebar-list strong { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c7d0df; font-size: 12px; font-weight: 500; }
+.sidebar-list small { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5d697d; font-size: 10px; }
+.empty-state { padding: 22px 10px; color: #596579; font-size: 11px; line-height: 1.6; text-align: center; }
+
+.main-pane { min-width: 0; min-height: 0; display: grid; grid-template-rows: 1fr 25px; background: #11151d; }
+.notification-card button.primary { background: #eab24e; color: #17130d; font-weight: 600; }
+
+.editor-workspace { min-width: 0; min-height: 0; overflow: hidden; }
+.editor-workspace > .editor-group,
+.editor-workspace > .split-node { width: 100%; height: 100%; }
+.split-node { min-width: 0; min-height: 0; display: flex; gap: 1px; background: #303949; overflow: hidden; }
+.split-node.horizontal { flex-direction: row; }
+.split-node.vertical { flex-direction: column; }
+.split-node > .editor-group,
+.split-node > .split-node { flex: 1 1 0; min-width: 0; min-height: 0; }
+.editor-group { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: 35px 1fr; background: #11151d; overflow: hidden; }
+.editor-group.drop-target::after { content: ""; position: absolute; z-index: 5; inset: 0; background: #71819824; pointer-events: none; }
+.group-tabs { min-width: 0; display: flex; overflow-x: auto; background: #10141b; border-bottom: 1px solid #242b37; scrollbar-width: none; }
+.group-tabs::-webkit-scrollbar { display: none; }
+.group-tabs button { min-width: 120px; max-width: 210px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 9px 0 12px; border: 0; border-right: 1px solid #242b37; border-bottom: 2px solid transparent; background: #151a22; color: #737f91; font-size: 11px; cursor: grab; user-select: none; touch-action: none; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+.group-tabs button:hover { background: #191f29; color: #aeb9ca; }
+.group-tabs button:active { cursor: grabbing; }
+.group-tabs button:focus-visible { position: relative; z-index: 1; outline: 1px solid #eab24f; outline-offset: -2px; }
+.group-tabs button.active { background: #11151d; border-bottom-color: #eab24e; color: #d6deea; }
+.group-tabs button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-tabs button i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #eab24e; }
+.group-tabs button b { flex: 0 0 auto; width: 17px; height: 17px; display: grid; place-items: center; border-radius: 4px; color: #5f6a7c; font-size: 15px; font-weight: 400; line-height: 1; cursor: pointer; }
+.group-tabs button b:hover { background: #29313e; color: #e7edf5; }
+.group-editor-stack { position: relative; min-width: 0; min-height: 0; }
+.editor-slot { position: absolute; inset: 0; min-width: 0; min-height: 0; visibility: hidden; }
+.editor-slot.active { visibility: visible; }
+.editor-surface { width: 100%; height: 100%; }
+
+.tab-drag-preview { position: fixed; z-index: 120; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 11px; border: 1px solid #dba647; border-radius: 6px; background: #202733ee; color: #e6ecf5; box-shadow: 0 10px 30px #05070bcc; font-size: 11px; pointer-events: none; }
+
+.tab-context-menu { position: fixed; z-index: 110; width: 182px; display: grid; gap: 2px; padding: 5px; border: 1px solid #465163; border-radius: 8px; background: #202733; box-shadow: 0 16px 48px #05070bcc; }
+.tab-context-menu button { width: 100%; height: 32px; display: flex; align-items: center; justify-content: space-between; border: 0; border-radius: 5px; background: transparent; padding: 0 9px; color: #d5ddea; font-size: 12px; text-align: left; cursor: pointer; }
+.tab-context-menu button:hover,
+.tab-context-menu button:focus-visible { outline: 0; background: #dba647; color: #17130d; }
+.tab-context-menu kbd { color: #788599; font: 12px "IBM Plex Mono", monospace; }
+.tab-context-menu button:hover kbd,
+.tab-context-menu button:focus-visible kbd { color: #4d3a18; }
+
+.statusbar { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-top: 1px solid #252c38; background: #151a22; color: #697589; font: 10px "IBM Plex Mono", monospace; }
+.statusbar > div { display: flex; align-items: center; gap: 13px; }
+.statusbar select { border: 0; outline: 0; background: transparent; color: #778499; font: inherit; cursor: pointer; }
+.statusbar option { background: #1c222c; color: #d9e1ec; }
+
+.modal-scrim { position: fixed; z-index: 80; inset: 0; display: flex; align-items: flex-start; justify-content: center; padding-top: 14vh; background: #02040888; backdrop-filter: blur(2px); }
+.goto-dialog { width: min(430px, calc(100vw - 40px)); display: grid; gap: 9px; padding: 16px; border: 1px solid #3b4658; border-radius: 10px; background: #1b222d; box-shadow: 0 22px 70px #000c; }
+.goto-dialog label { color: #aeb9ca; font-size: 12px; font-weight: 600; }
+.goto-dialog input { width: 100%; border: 1px solid #4a586f; outline: 0; border-radius: 7px; background: #0f1319; color: #edf2f8; padding: 9px 11px; font: 14px "IBM Plex Mono"; }
+.goto-dialog input:focus { border-color: #eab24e; box-shadow: 0 0 0 3px #eab24e20; }
+.goto-dialog small { color: #657185; font-size: 10px; }
+.command-scrim { padding-top: 12vh; }
+.command-palette { width: min(520px, calc(100vw - 48px)); max-height: min(620px, 72vh); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border: 1px solid #3b4658; border-radius: 10px; background: #1b222d; box-shadow: 0 24px 80px #060a12cc; overflow: hidden; }
+.command-palette > header { display: flex; align-items: center; justify-content: space-between; padding: 13px 14px; border-bottom: 1px solid #303949; }
+.command-palette > header div { display: flex; align-items: baseline; gap: 10px; }
+.command-palette > header strong { font-size: 12px; }
+.command-palette > header span { color: #6f7b8f; font-size: 10px; }
+.command-palette > header button { width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: #7f8b9e; font-size: 17px; cursor: pointer; }
+.command-palette > header button:hover { background: #2b3442; color: #edf2f8; }
+.command-list { min-height: 0; overflow: auto; padding: 6px; }
+.command-list button { width: 100%; display: flex; align-items: center; justify-content: space-between; border: 0; border-radius: 6px; background: transparent; padding: 9px 10px; color: #cbd4e2; text-align: left; cursor: pointer; }
+.command-list button:hover { background: #252e3b; }
+.command-list button:disabled { opacity: .4; cursor: default; }
+.command-list small { color: #657085; }
+.command-palette > footer { display: flex; gap: 7px; padding: 9px 10px; border-top: 1px solid #303949; }
+.command-palette > footer button { border: 1px solid #3b4658; border-radius: 6px; background: #252e3b; padding: 6px 9px; color: #aeb9ca; font-size: 10px; cursor: pointer; }
+.plugin-errors { display: grid; gap: 5px; padding: 0 10px 10px; }
+.plugin-errors small { display: grid; gap: 2px; padding: 6px; border-radius: 5px; background: #3b2427; color: #d9968e; }
+
+.notification-card { position: fixed; z-index: 70; right: 18px; bottom: 40px; display: flex; align-items: center; gap: 8px; padding: 11px; border: 1px solid #3c475a; border-radius: 9px; background: #202733; box-shadow: 0 12px 50px #0009; }
+.notification-card > div { width: 210px; display: flex; flex-direction: column; gap: 2px; }
+.notification-card strong { font-size: 12px; }
+.notification-card span { color: #778397; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notification-card button { border: 0; border-radius: 5px; padding: 6px 9px; background: #303949; font-size: 10px; cursor: pointer; }
+.toast { position: fixed; z-index: 100; left: 50%; bottom: 38px; transform: translateX(-50%); padding: 8px 13px; border: 1px solid #3a4556; border-radius: 7px; background: #242c39; color: #dce4ef; box-shadow: 0 8px 30px #0009; font-size: 11px; }
+
+.compare-overlay { position: fixed; z-index: 60; inset: 42px 0 0; display: grid; grid-template-rows: 46px 1fr; background: #11151d; }
+.compare-overlay > header { display: flex; align-items: center; justify-content: space-between; padding: 0 15px; border-bottom: 1px solid #303949; background: #191f29; }
+.compare-overlay header div { display: flex; align-items: baseline; gap: 12px; }
+.compare-overlay header strong { font-size: 12px; }
+.compare-overlay header span { color: #788498; font-size: 11px; }
+.compare-overlay header button { border: 1px solid #3a4557; border-radius: 6px; background: #252d39; padding: 5px 11px; cursor: pointer; }
+.compare-view { min-height: 0; overflow: hidden; }
+.compare-view > .cm-mergeView { height: 100%; }
+.compare-view .cm-mergeViewEditors { height: 100%; }
+.compare-view .cm-editor { height: 100%; }
+
+@media (max-width: 760px) {
+  .workbench { grid-template-columns: 42px 0 1fr; }
+  .workbench.sidebar-open { grid-template-columns: 42px minmax(170px, 190px) 1fr; }
+  .titlebar { grid-template-columns: 1fr auto 1fr; }
+}

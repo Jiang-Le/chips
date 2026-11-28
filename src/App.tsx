@@ -1,0 +1,756 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EditorSelection } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
+import { openSearchPanel } from "@codemirror/search";
+import { redo, undo } from "@codemirror/commands";
+import { CompareView } from "./editor/CompareView";
+import { EditorSurface } from "./editor/EditorSurface";
+import {
+  activateDocumentInGroup,
+  createEditorWorkspace,
+  documentViewCount,
+  getEditorGroup,
+  moveDocumentToGroup,
+  removeDocumentFromGroup,
+  replaceDocumentInWorkspace,
+  splitEditorGroup,
+  type GroupLayout,
+  type SplitDirection,
+} from "./editor/groups";
+import { buildOutline, languageFromName } from "./editor/languages";
+import {
+  chooseAndReadFile,
+  createWindow,
+  deleteRecoverySnapshot,
+  isTauri,
+  listRecoverySnapshots,
+  onAppMenu,
+  onRuntimePluginsChanged,
+  onExternalFileChange,
+  readFileAtPath,
+  revealPluginDirectory,
+  saveDocumentFile,
+  saveRecoverySnapshot,
+  startWindowDrag,
+  watchFile,
+  watchRuntimePluginDirectory,
+} from "./native";
+import { staticPlugins } from "./plugins";
+import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
+import type { EditorCommand, PluginContext } from "./plugins/sdk";
+import type {
+  CursorInfo,
+  EditorDocument,
+  EditorPreferences,
+  LanguageId,
+  LineEnding,
+  NativeTextFile,
+  RecoverySnapshot,
+  TextEncoding,
+} from "./types";
+
+const RECENT_KEY = "chips.recent-files.v1";
+const PREFS_KEY = "chips.preferences.v1";
+const emptyCursor: CursorInfo = { line: 1, column: 1, selections: 1, selectedCharacters: 0 };
+
+function newId(): string {
+  return crypto.randomUUID();
+}
+
+function blankDocument(index = 1): EditorDocument {
+  return {
+    id: newId(),
+    name: index === 1 ? "未命名" : `未命名 ${index}`,
+    content: "",
+    encoding: "utf-8",
+    lineEnding: "LF",
+    language: "text",
+    dirty: false,
+  };
+}
+
+function fromNative(file: NativeTextFile): EditorDocument {
+  return {
+    id: newId(),
+    name: file.name,
+    path: file.path,
+    content: file.content,
+    encoding: file.encoding,
+    lineEnding: file.lineEnding,
+    language: languageFromName(file.name),
+    dirty: false,
+    lastModified: file.modifiedMillis,
+  };
+}
+
+function storedJson<T>(key: string, fallback: T): T {
+  try {
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) as T : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function shortPath(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
+}
+
+function wordCount(text: string): number {
+  const latin = text.match(/[\p{L}\p{N}_'-]+/gu)?.length ?? 0;
+  const cjk = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
+  return latin + cjk;
+}
+
+export function App() {
+  const [documents, setDocuments] = useState<EditorDocument[]>([blankDocument()]);
+  const [workspace, setWorkspace] = useState(() => createEditorWorkspace(documents[0].id));
+  const [cursor, setCursor] = useState<CursorInfo>(emptyCursor);
+  const [preferences, setPreferences] = useState<EditorPreferences>(() => ({
+    wordWrap: false,
+    tabSize: 2,
+    insertSpaces: true,
+    autoSave: false,
+    ...storedJson<Partial<EditorPreferences>>(PREFS_KEY, {}),
+  }));
+  const [recentFiles, setRecentFiles] = useState<string[]>(() => storedJson(RECENT_KEY, []));
+  const [recovery, setRecovery] = useState<RecoverySnapshot[]>([]);
+  const [sidebar, setSidebar] = useState<"files" | "outline" | "recovery" | null>(null);
+  const [gotoOpen, setGotoOpen] = useState(false);
+  const [gotoLine, setGotoLine] = useState("");
+  const [commandMenu, setCommandMenu] = useState(false);
+  const [toast, setToast] = useState<string>();
+  const [externalPath, setExternalPath] = useState<string>();
+  const [comparison, setComparison] = useState<{ left: string; right: string }>();
+  const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
+  const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
+  const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
+  const [runtimePlugins, setRuntimePlugins] = useState<RuntimePluginResult>({ directory: "", plugins: [], errors: [], revision: 0 });
+  const editorViews = useRef(new Map<string, EditorView>());
+  const pointerDrag = useRef<{
+    groupId: string;
+    documentId: string;
+    name: string;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+  } | undefined>(undefined);
+  const suppressTabClick = useRef(false);
+  const ignoreFileEventsUntil = useRef(new Map<string, number>());
+  const toastTimer = useRef<number | undefined>(undefined);
+  const pluginReloadTimer = useRef<number | undefined>(undefined);
+  const documentsRef = useRef(documents);
+  const workspaceRef = useRef(workspace);
+  const preferencesRef = useRef(preferences);
+  documentsRef.current = documents;
+  workspaceRef.current = workspace;
+  preferencesRef.current = preferences;
+
+  const activeGroup = getEditorGroup(workspace);
+  const activeId = activeGroup.activeDocumentId ?? documents[0].id;
+  const activeDocument = documents.find((document) => document.id === activeId) ?? documents[0];
+  const outline = useMemo(() => buildOutline(activeDocument.content, activeDocument.language), [activeDocument.content, activeDocument.language]);
+  const activePlugins = useMemo(() => [...staticPlugins, ...runtimePlugins.plugins], [runtimePlugins.plugins]);
+  const commands = useMemo(() => activePlugins.flatMap((plugin) => plugin.commands ?? []), [activePlugins]);
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(undefined), 2400);
+  }, []);
+
+  const updateDocument = useCallback((id: string, updater: (document: EditorDocument) => EditorDocument) => {
+    setDocuments((current) => current.map((document) => document.id === id ? updater(document) : document));
+  }, []);
+
+  const activateDocument = useCallback((id: string, groupId = workspaceRef.current.activeGroupId) => {
+    setWorkspace((current) => activateDocumentInGroup(current, groupId, id));
+  }, []);
+
+  const createNewDocument = useCallback(() => {
+    const document = blankDocument(documentsRef.current.length + 1);
+    setDocuments((current) => [...current, document]);
+    activateDocument(document.id);
+  }, [activateDocument]);
+
+  const splitEditor = useCallback((direction: SplitDirection = "right", groupId?: string, documentId?: string) => {
+    setWorkspace((current) => {
+      const targetGroup = getEditorGroup(current, groupId ?? current.activeGroupId);
+      const targetDocumentId = documentId ?? targetGroup.activeDocumentId;
+      if (!targetDocumentId) return current;
+      return splitEditorGroup(current, targetGroup.id, targetDocumentId, direction);
+    });
+    setTabMenu(undefined);
+  }, []);
+
+  const toggleSidebar = useCallback((panel: "files" | "outline" | "recovery") => {
+    setSidebar((current) => current === panel ? null : panel);
+  }, []);
+
+  const pluginContext = useMemo<PluginContext>(() => ({
+    getActiveDocument: () => {
+      const group = getEditorGroup(workspaceRef.current);
+      return documentsRef.current.find((document) => document.id === group.activeDocumentId) ?? documentsRef.current[0];
+    },
+    getDocuments: () => documentsRef.current,
+    getEditorView: (documentId) => {
+      const currentWorkspace = workspaceRef.current;
+      const group = getEditorGroup(currentWorkspace);
+      const targetDocumentId = documentId ?? group.activeDocumentId;
+      if (!targetDocumentId) return undefined;
+      const activeView = editorViews.current.get(`${group.id}:${targetDocumentId}`);
+      if (activeView) return activeView;
+      for (const candidate of currentWorkspace.groups) {
+        const view = editorViews.current.get(`${candidate.id}:${targetDocumentId}`);
+        if (view) return view;
+      }
+      return undefined;
+    },
+    updateDocument,
+    openComparison: (leftDocumentId, rightDocumentId) => setComparison({ left: leftDocumentId, right: rightDocumentId }),
+    notify,
+  }), [notify, updateDocument]);
+
+  const addRecent = useCallback((path: string) => {
+    setRecentFiles((current) => {
+      const next = [path, ...current.filter((item) => item !== path)].slice(0, 12);
+      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const reloadPlugins = useCallback(async (announce = false) => {
+    try {
+      const result = await loadRuntimePlugins();
+      setRuntimePlugins(result);
+      if (announce) notify(result.errors.length ? `插件已重载，${result.errors.length} 个错误` : `已加载 ${result.plugins.length} 个动态插件`);
+    } catch (error) {
+      notify(`插件加载失败 · ${String(error)}`);
+    }
+  }, [notify]);
+
+  const openNative = useCallback(async (file: NativeTextFile) => {
+    const existing = documentsRef.current.find((document) => document.path === file.path);
+    if (existing) {
+      activateDocument(existing.id);
+      return;
+    }
+    const document = fromNative(file);
+    const currentDocuments = documentsRef.current;
+    const pristineBlank = currentDocuments.length === 1
+      && !currentDocuments[0].path
+      && !currentDocuments[0].content
+      && !currentDocuments[0].dirty;
+    if (pristineBlank) {
+      const blankId = currentDocuments[0].id;
+      setDocuments([document]);
+      setWorkspace((current) => replaceDocumentInWorkspace(current, blankId, document.id));
+    } else {
+      setDocuments((current) => [...current, document]);
+      activateDocument(document.id);
+    }
+    addRecent(file.path);
+    await watchFile(file.path);
+  }, [activateDocument, addRecent]);
+
+  const openFile = useCallback(async () => {
+    try {
+      const file = await chooseAndReadFile();
+      if (file) await openNative(file);
+      else if (!isTauri) notify("文件对话框需要在 Tauri 桌面窗口中运行");
+    } catch (error) {
+      notify(`打开失败 · ${String(error)}`);
+    }
+  }, [notify, openNative]);
+
+  const openRecent = useCallback(async (path: string) => {
+    try {
+      await openNative(await readFileAtPath(path));
+    } catch {
+      setRecentFiles((current) => {
+        const next = current.filter((item) => item !== path);
+        localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+        return next;
+      });
+      notify("文件已移动或无法读取");
+    }
+  }, [notify, openNative]);
+
+  const saveById = useCallback(async (id: string, saveAs = false, silent = false): Promise<boolean> => {
+    const document = documentsRef.current.find((item) => item.id === id);
+    if (!document) return false;
+    try {
+      const result = await saveDocumentFile(document, saveAs);
+      ignoreFileEventsUntil.current.set(result.path, Date.now() + 1200);
+      const name = result.path.split(/[\\/]/).pop() ?? document.name;
+      setDocuments((current) => current.map((item) => item.id === id ? {
+        ...item,
+        path: result.path,
+        name,
+        language: languageFromName(name),
+        dirty: false,
+        lastModified: result.modifiedMillis,
+      } : item));
+      addRecent(result.path);
+      await watchFile(result.path);
+      await deleteRecoverySnapshot(id);
+      if (!silent) notify("已保存");
+      return true;
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return false;
+      notify(`保存失败 · ${String(error)}`);
+      return false;
+    }
+  }, [addRecent, notify]);
+
+  const closeDocument = useCallback(async (groupId: string, id: string) => {
+    const document = documentsRef.current.find((item) => item.id === id);
+    if (!document) return;
+    const lastView = documentViewCount(workspaceRef.current, id) === 1;
+    if (lastView && document.dirty && !window.confirm(`“${document.name}”有未保存的更改。确定关闭吗？`)) return;
+
+    let nextWorkspace = removeDocumentFromGroup(workspaceRef.current, groupId, id);
+    if (!lastView) {
+      setWorkspace(nextWorkspace);
+      return;
+    }
+
+    const remainingDocuments = documentsRef.current.filter((item) => item.id !== id);
+    if (remainingDocuments.length === 0) {
+      const replacement = blankDocument();
+      setDocuments([replacement]);
+      nextWorkspace = activateDocumentInGroup(nextWorkspace, nextWorkspace.activeGroupId, replacement.id);
+    } else {
+      setDocuments(remainingDocuments);
+    }
+    setWorkspace(nextWorkspace);
+    await deleteRecoverySnapshot(id);
+  }, []);
+
+  const runCommand = useCallback((command: EditorCommand) => {
+    if (command.isEnabled && !command.isEnabled(pluginContext)) return;
+    void command.run(pluginContext);
+    setCommandMenu(false);
+  }, [pluginContext]);
+
+  const reloadExternal = useCallback(async () => {
+    if (!externalPath) return;
+    const document = documentsRef.current.find((item) => item.path === externalPath);
+    if (!document) return;
+    try {
+      const file = await readFileAtPath(externalPath, document.encoding);
+      updateDocument(document.id, (current) => ({ ...current, content: file.content, lineEnding: file.lineEnding, dirty: false, lastModified: file.modifiedMillis }));
+      notify("已重新加载外部版本");
+    } catch (error) {
+      notify(`重新加载失败 · ${String(error)}`);
+    } finally {
+      setExternalPath(undefined);
+    }
+  }, [externalPath, notify, updateDocument]);
+
+  const restoreSnapshot = useCallback((snapshot: RecoverySnapshot) => {
+    const document: EditorDocument = { ...snapshot, id: newId(), dirty: true };
+    setDocuments((current) => [...current, document]);
+    activateDocument(document.id);
+    void deleteRecoverySnapshot(snapshot.id);
+    setRecovery((current) => current.filter((item) => item.id !== snapshot.id));
+  }, [activateDocument]);
+
+  const goto = useCallback((lineValue: string | number) => {
+    const currentGroup = getEditorGroup(workspaceRef.current);
+    const view = currentGroup.activeDocumentId
+      ? editorViews.current.get(`${currentGroup.id}:${currentGroup.activeDocumentId}`)
+      : undefined;
+    if (!view) return;
+    const requested = typeof lineValue === "number" ? lineValue : Number.parseInt(lineValue, 10);
+    const lineNumber = Math.max(1, Math.min(Number.isFinite(requested) ? requested : 1, view.state.doc.lines));
+    const line = view.state.doc.line(lineNumber);
+    view.dispatch({ selection: EditorSelection.cursor(line.from), scrollIntoView: true });
+    view.focus();
+    setGotoOpen(false);
+    setGotoLine("");
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(preferences));
+  }, [preferences]);
+
+  useEffect(() => {
+    void listRecoverySnapshots().then((items) => {
+      setRecovery(items);
+    });
+    const unlistenPromise = onExternalFileChange((path) => {
+      if ((ignoreFileEventsUntil.current.get(path) ?? 0) > Date.now()) return;
+      if (documentsRef.current.some((document) => document.path === path)) setExternalPath(path);
+    });
+    return () => { void unlistenPromise.then((unlisten) => unlisten()); };
+  }, []);
+
+  useEffect(() => {
+    void reloadPlugins();
+    void watchRuntimePluginDirectory();
+    const unlistenPromise = onRuntimePluginsChanged(() => {
+      window.clearTimeout(pluginReloadTimer.current);
+      pluginReloadTimer.current = window.setTimeout(() => void reloadPlugins(true), 250);
+    });
+    return () => {
+      window.clearTimeout(pluginReloadTimer.current);
+      void unlistenPromise.then((unlisten) => unlisten());
+    };
+  }, [reloadPlugins]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      documentsRef.current.forEach((document) => {
+        if (!document.dirty) return;
+        if (preferencesRef.current.autoSave && document.path) void saveById(document.id, false, true);
+        else void saveRecoverySnapshot(document);
+      });
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [saveById]);
+
+  useEffect(() => {
+    const cleanups = activePlugins.map((plugin) => plugin.activate?.(pluginContext)).filter(Boolean);
+    return () => cleanups.forEach((cleanup) => typeof cleanup === "function" && cleanup());
+  }, [activePlugins, pluginContext]);
+
+  useEffect(() => {
+    if (!tabMenu) return;
+    const closeMenu = () => setTabMenu(undefined);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeMenu();
+    };
+    window.addEventListener("pointerdown", closeMenu);
+    window.addEventListener("keydown", closeOnEscape);
+    window.addEventListener("blur", closeMenu);
+    return () => {
+      window.removeEventListener("pointerdown", closeMenu);
+      window.removeEventListener("keydown", closeOnEscape);
+      window.removeEventListener("blur", closeMenu);
+    };
+  }, [tabMenu]);
+
+  useEffect(() => {
+    const groupAtPoint = (x: number, y: number) => document
+      .elementFromPoint(x, y)
+      ?.closest<HTMLElement>("[data-editor-group-id]")
+      ?.dataset.editorGroupId;
+
+    const clearDrag = () => {
+      pointerDrag.current = undefined;
+      setTabDragPreview(undefined);
+      setDropTargetGroupId(undefined);
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      const drag = pointerDrag.current;
+      if (!drag) return;
+      if (!drag.dragging && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
+
+      drag.dragging = true;
+      suppressTabClick.current = true;
+      setTabDragPreview({ name: drag.name, x: event.clientX + 14, y: event.clientY + 14 });
+      setDropTargetGroupId(groupAtPoint(event.clientX, event.clientY));
+      event.preventDefault();
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      const drag = pointerDrag.current;
+      if (!drag) return;
+      const targetGroupId = drag.dragging ? groupAtPoint(event.clientX, event.clientY) : undefined;
+      if (targetGroupId) {
+        setWorkspace((current) => moveDocumentToGroup(current, drag.groupId, targetGroupId, drag.documentId));
+      }
+      const wasDragging = drag.dragging;
+      clearDrag();
+      if (wasDragging) window.setTimeout(() => { suppressTabClick.current = false; }, 0);
+    };
+
+    window.addEventListener("pointermove", onPointerMove, { passive: false });
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", clearDrag);
+    window.addEventListener("blur", clearDrag);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", clearDrag);
+      window.removeEventListener("blur", clearDrag);
+    };
+  }, []);
+
+  useEffect(() => {
+    const unlistenPromise = onAppMenu((command) => {
+      const currentGroup = getEditorGroup(workspaceRef.current);
+      const currentDocumentId = currentGroup.activeDocumentId;
+      const view = currentDocumentId
+        ? editorViews.current.get(`${currentGroup.id}:${currentDocumentId}`)
+        : undefined;
+      switch (command) {
+        case "new_file": createNewDocument(); break;
+        case "new_window": void createWindow(); break;
+        case "open_file": void openFile(); break;
+        case "save_file": if (currentDocumentId) void saveById(currentDocumentId); break;
+        case "save_as": if (currentDocumentId) void saveById(currentDocumentId, true); break;
+        case "close_tab": if (currentDocumentId) void closeDocument(currentGroup.id, currentDocumentId); break;
+        case "undo": if (view) undo(view); break;
+        case "redo": if (view) redo(view); break;
+        case "find": if (view) { openSearchPanel(view); view.focus(); } break;
+        case "goto_line": setGotoOpen(true); break;
+        case "sidebar_files": toggleSidebar("files"); break;
+        case "sidebar_outline": toggleSidebar("outline"); break;
+        case "sidebar_recovery": toggleSidebar("recovery"); break;
+        case "split_up": splitEditor("up"); break;
+        case "split_down": splitEditor("down"); break;
+        case "split_left": splitEditor("left"); break;
+        case "split_right": splitEditor("right"); break;
+        case "toggle_word_wrap": setPreferences((current) => ({ ...current, wordWrap: !current.wordWrap })); break;
+        case "toggle_auto_save": setPreferences((current) => ({ ...current, autoSave: !current.autoSave })); break;
+        case "format_document": {
+          const format = commands.find((item) => item.id === "format-document");
+          if (format) runCommand(format);
+          break;
+        }
+        case "compare_document": {
+          const compare = commands.find((item) => item.id === "compare-with-next-tab");
+          if (compare) runCommand(compare);
+          break;
+        }
+        case "plugin_commands": setCommandMenu(true); break;
+        case "reload_plugins": void reloadPlugins(true); break;
+        case "open_plugin_directory": void revealPluginDirectory(runtimePlugins.directory); break;
+      }
+    });
+    return () => { void unlistenPromise.then((unlisten) => unlisten()); };
+  }, [closeDocument, commands, createNewDocument, openFile, reloadPlugins, runCommand, runtimePlugins.directory, saveById, splitEditor, toggleSidebar]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTauri) return;
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod) return;
+      const key = event.key.toLowerCase();
+      const currentGroup = getEditorGroup(workspaceRef.current);
+      const currentDocumentId = currentGroup.activeDocumentId;
+      if (key === "o") { event.preventDefault(); void openFile(); }
+      else if (key === "n") { event.preventDefault(); createNewDocument(); }
+      else if (key === "s" && currentDocumentId) { event.preventDefault(); void saveById(currentDocumentId, event.shiftKey); }
+      else if (key === "w" && currentDocumentId) { event.preventDefault(); void closeDocument(currentGroup.id, currentDocumentId); }
+      else if (key === "\\") { event.preventDefault(); splitEditor("right"); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeDocument, createNewDocument, openFile, saveById, splitEditor]);
+
+  const setEncoding = async (encoding: TextEncoding) => {
+    if (activeDocument.path && !activeDocument.dirty) {
+      try {
+        const file = await readFileAtPath(activeDocument.path, encoding);
+        updateDocument(activeDocument.id, (current) => ({ ...current, content: file.content, encoding, lineEnding: file.lineEnding, lastModified: file.modifiedMillis }));
+        return;
+      } catch {
+        notify("无法用所选编码读取此文件");
+        return;
+      }
+    }
+    updateDocument(activeDocument.id, (current) => ({ ...current, encoding, dirty: true }));
+  };
+
+  const compareDocuments = comparison ? {
+    left: documents.find((document) => document.id === comparison.left),
+    right: documents.find((document) => document.id === comparison.right),
+  } : undefined;
+
+  const showTabMenu = (event: React.MouseEvent, groupId: string, documentId: string) => {
+    event.preventDefault();
+    const menuWidth = 190;
+    const menuHeight = 154;
+    setTabMenu({
+      groupId,
+      documentId,
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
+    });
+  };
+
+  const renderLayout = (node: GroupLayout): React.ReactNode => {
+    if (node.kind === "split") {
+      return <div className={`split-node ${node.orientation}`} key={node.id}>
+        {node.children.map(renderLayout)}
+      </div>;
+    }
+
+    const group = workspace.groups.find((item) => item.id === node.groupId);
+    if (!group) return null;
+    const groupDocuments = group.documentIds
+      .map((id) => documents.find((document) => document.id === id))
+      .filter((document): document is EditorDocument => Boolean(document));
+
+    return <section
+      className={`editor-group ${group.id === workspace.activeGroupId ? "active-group" : ""} ${group.id === dropTargetGroupId ? "drop-target" : ""}`}
+      key={group.id}
+      data-editor-group-id={group.id}
+      onMouseDown={() => {
+        if (group.activeDocumentId) activateDocument(group.activeDocumentId, group.id);
+      }}
+    >
+      <div className="group-tabs" role="tablist" aria-label="编辑器标签页">
+        {groupDocuments.map((document) => <button
+          role="tab"
+          aria-selected={document.id === group.activeDocumentId}
+          className={document.id === group.activeDocumentId ? "active" : ""}
+          key={document.id}
+          onClick={(event) => {
+            if (suppressTabClick.current) {
+              suppressTabClick.current = false;
+              event.preventDefault();
+              return;
+            }
+            activateDocument(document.id, group.id);
+          }}
+          onContextMenu={(event) => showTabMenu(event, group.id, document.id)}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            pointerDrag.current = {
+              groupId: group.id,
+              documentId: document.id,
+              name: document.name,
+              startX: event.clientX,
+              startY: event.clientY,
+              dragging: false,
+            };
+          }}
+        >
+          <span>{document.dirty && <i />} {document.name}</span>
+          <b
+            role="button"
+            aria-label={`关闭 ${document.name}`}
+            onClick={(event) => { event.stopPropagation(); void closeDocument(group.id, document.id); }}
+            onPointerDown={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+          >×</b>
+        </button>)}
+      </div>
+
+      <div className="group-editor-stack">
+        {groupDocuments.map((document) => {
+          const visible = document.id === group.activeDocumentId;
+          const viewKey = `${group.id}:${document.id}`;
+          return <div className={`editor-slot ${visible ? "active" : ""}`} key={document.id}>
+            <EditorSurface
+              document={document}
+              active={visible}
+              preferences={preferences}
+              extraExtensions={activePlugins.flatMap((plugin) => plugin.editorExtensions?.(document) ?? [])}
+              extraExtensionsKey={`${runtimePlugins.revision}:${document.language}`}
+              onChange={(id, content) => updateDocument(id, (current) => ({ ...current, content, dirty: true }))}
+              onCursor={(info) => {
+                const current = workspaceRef.current;
+                const currentGroup = getEditorGroup(current);
+                if (currentGroup.id === group.id && currentGroup.activeDocumentId === document.id) setCursor(info);
+              }}
+              onFocus={(id) => activateDocument(id, group.id)}
+              onGotoRequest={() => setGotoOpen(true)}
+              onReady={(_, view) => view ? editorViews.current.set(viewKey, view) : editorViews.current.delete(viewKey)}
+            />
+          </div>;
+        })}
+      </div>
+    </section>;
+  };
+
+  return (
+    <div className={`app-shell ${isTauri && navigator.userAgent.includes("Mac") ? "mac-titlebar" : ""}`}>
+      <header className="titlebar" data-tauri-drag-region onMouseDown={(event) => { if (event.button === 0) void startWindowDrag(); }}>
+        <div className="brand" data-tauri-drag-region><span className="brand-mark" data-tauri-drag-region>C</span><span data-tauri-drag-region>CHIPS</span></div>
+        <div className="document-title" data-tauri-drag-region>{activeDocument.name}{activeDocument.dirty ? " •" : ""}</div>
+        <div className="titlebar-spacer" data-tauri-drag-region />
+      </header>
+
+      <div className={`workbench ${sidebar ? "sidebar-open" : ""}`}>
+        <nav className="activity-rail" aria-label="侧边栏">
+          <button className={sidebar === "files" ? "active" : ""} onClick={() => toggleSidebar("files")} title="最近文件" aria-pressed={sidebar === "files"}>▱</button>
+          <button className={sidebar === "outline" ? "active" : ""} onClick={() => toggleSidebar("outline")} title="文档大纲" aria-pressed={sidebar === "outline"}>☷</button>
+        </nav>
+
+        <aside className="sidebar">
+          {sidebar === "files" && <>
+            <div className="sidebar-heading"><span>最近文件</span><button onClick={() => void openFile()}>打开</button></div>
+            <div className="sidebar-list">
+              {recentFiles.length === 0 && <div className="empty-state">打开的文件会出现在这里</div>}
+              {recentFiles.map((path) => <button key={path} onClick={() => void openRecent(path)}><strong>{path.split(/[\\/]/).pop()}</strong><small>{shortPath(path)}</small></button>)}
+            </div>
+          </>}
+          {sidebar === "outline" && <>
+            <div className="sidebar-heading"><span>文档大纲</span><small>{outline.length}</small></div>
+            <div className="sidebar-list outline-list">
+              {outline.length === 0 && <div className="empty-state">当前语言没有可用的结构</div>}
+              {outline.map((item, index) => <button key={`${item.line}-${index}`} style={{ paddingLeft: 12 + (item.level - 1) * 12 }} onClick={() => goto(item.line)}><strong>{item.label}</strong><small>{item.detail} · {item.line}</small></button>)}
+            </div>
+          </>}
+          {sidebar === "recovery" && <>
+            <div className="sidebar-heading"><span>恢复快照</span><small>{recovery.length}</small></div>
+            <div className="sidebar-list">
+              {recovery.length === 0 && <div className="empty-state">没有待恢复的草稿</div>}
+              {recovery.map((item) => <button key={item.id} onClick={() => restoreSnapshot(item)}><strong>{item.name}</strong><small>{new Date(item.savedAt).toLocaleString()}</small></button>)}
+            </div>
+          </>}
+        </aside>
+
+        <main className="main-pane">
+          <div className="editor-workspace">
+            {renderLayout(workspace.layout)}
+          </div>
+
+          <footer className="statusbar">
+            <div><span>Ln {cursor.line}, Col {cursor.column}</span>{cursor.selections > 1 && <span>{cursor.selections} 个光标</span>}{cursor.selectedCharacters > 0 && <span>已选 {cursor.selectedCharacters}</span>}</div>
+            <div>
+              <span>{wordCount(activeDocument.content)} 字</span>
+              <select value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
+              <select value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
+              <select value={activeDocument.language} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, language: event.target.value as LanguageId }))}><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="javascript">JavaScript / TypeScript</option><option value="python">Python</option></select>
+            </div>
+          </footer>
+        </main>
+      </div>
+
+      {tabDragPreview && <div
+        className="tab-drag-preview"
+        style={{ left: tabDragPreview.x, top: tabDragPreview.y }}
+        aria-hidden="true"
+      >{tabDragPreview.name}</div>}
+
+      {tabMenu && <div
+        className="tab-context-menu"
+        role="menu"
+        aria-label="拆分编辑器"
+        style={{ left: tabMenu.x, top: tabMenu.y }}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <button role="menuitem" onClick={() => splitEditor("up", tabMenu.groupId, tabMenu.documentId)}><span>向上拆分</span><kbd>↑</kbd></button>
+        <button role="menuitem" onClick={() => splitEditor("down", tabMenu.groupId, tabMenu.documentId)}><span>向下拆分</span><kbd>↓</kbd></button>
+        <button role="menuitem" onClick={() => splitEditor("left", tabMenu.groupId, tabMenu.documentId)}><span>向左拆分</span><kbd>←</kbd></button>
+        <button role="menuitem" onClick={() => splitEditor("right", tabMenu.groupId, tabMenu.documentId)}><span>向右拆分</span><kbd>→</kbd></button>
+      </div>}
+
+      {commandMenu && <div className="modal-scrim command-scrim" onMouseDown={() => setCommandMenu(false)}>
+        <section className="command-palette" role="dialog" aria-modal="true" aria-label="扩展命令" onMouseDown={(event) => event.stopPropagation()}>
+          <header><div><strong>扩展命令</strong><span>{runtimePlugins.plugins.length} 个动态插件</span></div><button onClick={() => setCommandMenu(false)}>×</button></header>
+          <div className="command-list">
+            {commands.map((command) => <button key={command.id} disabled={command.isEnabled ? !command.isEnabled(pluginContext) : false} onClick={() => runCommand(command)}><span>{command.label}</span><small>{command.shortcut}</small></button>)}
+          </div>
+          <footer><button onClick={() => void reloadPlugins(true)}>重新加载插件</button><button disabled={!runtimePlugins.directory} onClick={() => void revealPluginDirectory(runtimePlugins.directory)}>打开插件目录</button></footer>
+          {runtimePlugins.errors.length > 0 && <div className="plugin-errors">{runtimePlugins.errors.map((error) => <small key={error.file}><b>{error.file}</b>{error.message}</small>)}</div>}
+        </section>
+      </div>}
+
+      {gotoOpen && <div className="modal-scrim" onMouseDown={() => setGotoOpen(false)}><form className="goto-dialog" onSubmit={(event) => { event.preventDefault(); goto(gotoLine); }} onMouseDown={(event) => event.stopPropagation()}><label>跳转到行</label><input autoFocus inputMode="numeric" value={gotoLine} onChange={(event) => setGotoLine(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setGotoOpen(false); }} placeholder={`1 – ${editorViews.current.get(`${activeGroup.id}:${activeId}`)?.state.doc.lines ?? 1}`} /><small>Enter 跳转 · Esc 关闭</small></form></div>}
+
+      {externalPath && <div className="notification-card"><div><strong>文件已在外部修改</strong><span>{shortPath(externalPath)}</span></div><button onClick={() => setExternalPath(undefined)}>保留当前版本</button><button className="primary" onClick={() => void reloadExternal()}>重新加载</button></div>}
+
+      {comparison && compareDocuments?.left && compareDocuments.right && <div className="compare-overlay"><header><div><strong>文本比较</strong><span>{compareDocuments.left.name} ↔ {compareDocuments.right.name}</span></div><button onClick={() => setComparison(undefined)}>关闭</button></header><CompareView left={compareDocuments.left} right={compareDocuments.right} /></div>}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

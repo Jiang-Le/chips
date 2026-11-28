@@ -1,0 +1,678 @@
+use chardetng::EncodingDetector;
+use encoding_rs::{Encoding, GBK, UTF_8, WINDOWS_1252};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tauri::{
+    menu::{MenuBuilder, MenuItem, SubmenuBuilder},
+    Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder,
+};
+
+#[derive(Default)]
+struct AppState {
+    watchers: Mutex<HashMap<String, RecommendedWatcher>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeTextFile {
+    path: String,
+    name: String,
+    content: String,
+    encoding: String,
+    line_ending: String,
+    modified_millis: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteResult {
+    path: String,
+    modified_millis: u64,
+}
+
+#[derive(Serialize, Clone)]
+struct FileChangedPayload {
+    path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoverySnapshot {
+    id: String,
+    path: Option<String>,
+    name: String,
+    content: String,
+    encoding: String,
+    line_ending: String,
+    language: String,
+    saved_at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimePluginSource {
+    name: String,
+    path: String,
+    source: String,
+    modified_millis: u64,
+}
+
+#[derive(Serialize)]
+struct RuntimePluginListing {
+    directory: String,
+    sources: Vec<RuntimePluginSource>,
+}
+
+fn modified_millis(path: &Path) -> Result<u64, String> {
+    fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+        .ok_or_else(|| "无法读取文件修改时间".to_string())
+}
+
+fn encoding_for_label(label: &str) -> Result<&'static Encoding, String> {
+    match label.to_ascii_lowercase().as_str() {
+        "utf-8" | "utf8" => Ok(UTF_8),
+        "gb2312" | "gbk" | "gb18030" => Ok(GBK),
+        "latin1" | "iso-8859-1" | "windows-1252" => Ok(WINDOWS_1252),
+        _ => Err(format!("不支持的编码: {label}")),
+    }
+}
+
+fn public_encoding_label(encoding: &'static Encoding) -> &'static str {
+    match encoding.name() {
+        "GBK" | "gb18030" => "gb2312",
+        "windows-1252" => "latin1",
+        _ => "utf-8",
+    }
+}
+
+fn decode_bytes(bytes: &[u8], preferred: Option<&str>) -> Result<(String, String), String> {
+    if let Some(label) = preferred {
+        let encoding = encoding_for_label(label)?;
+        let (decoded, _, had_errors) = encoding.decode(bytes);
+        if had_errors {
+            return Err(format!("文件包含无法按 {label} 解码的字节"));
+        }
+        return Ok((
+            decoded.into_owned(),
+            public_encoding_label(encoding).to_string(),
+        ));
+    }
+
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok((
+            text.strip_prefix('\u{feff}').unwrap_or(text).to_string(),
+            "utf-8".to_string(),
+        ));
+    }
+
+    let mut detector = EncodingDetector::new();
+    detector.feed(bytes, true);
+    let guessed = detector.guess(None, true);
+    let supported = match guessed.name() {
+        "GBK" | "gb18030" => GBK,
+        _ => WINDOWS_1252,
+    };
+    let (decoded, _, _) = supported.decode(bytes);
+    Ok((
+        decoded.into_owned(),
+        public_encoding_label(supported).to_string(),
+    ))
+}
+
+fn line_ending_and_normalized(text: String) -> (String, String) {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count();
+    let line_ending = if crlf > 0 && crlf * 2 >= lf.max(1) {
+        "CRLF"
+    } else {
+        "LF"
+    };
+    (
+        text.replace("\r\n", "\n").replace('\r', "\n"),
+        line_ending.to_string(),
+    )
+}
+
+#[tauri::command]
+fn read_text_file(
+    path: String,
+    preferred_encoding: Option<String>,
+) -> Result<NativeTextFile, String> {
+    let file_path = PathBuf::from(&path);
+    let bytes = fs::read(&file_path).map_err(|error| format!("读取文件失败: {error}"))?;
+    let (decoded, encoding) = decode_bytes(&bytes, preferred_encoding.as_deref())?;
+    let (content, line_ending) = line_ending_and_normalized(decoded);
+    let name = file_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("未命名")
+        .to_string();
+    Ok(NativeTextFile {
+        path,
+        name,
+        content,
+        encoding,
+        line_ending,
+        modified_millis: modified_millis(&file_path)?,
+    })
+}
+
+#[tauri::command]
+fn write_text_file(
+    path: String,
+    content: String,
+    encoding: String,
+    line_ending: String,
+) -> Result<WriteResult, String> {
+    let target = PathBuf::from(&path);
+    let parent = target.parent().ok_or_else(|| "保存路径无效".to_string())?;
+    fs::create_dir_all(parent).map_err(|error| format!("无法创建目标目录: {error}"))?;
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let output = if line_ending == "CRLF" {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    };
+    let codec = encoding_for_label(&encoding)?;
+    let (encoded, _, had_errors) = codec.encode(&output);
+    if had_errors {
+        return Err(format!("文档含有无法用 {encoding} 表示的字符"));
+    }
+
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("无法创建临时文件: {error}"))?;
+    temporary
+        .write_all(&encoded)
+        .map_err(|error| format!("写入失败: {error}"))?;
+    temporary
+        .as_file_mut()
+        .sync_all()
+        .map_err(|error| format!("同步失败: {error}"))?;
+    temporary
+        .persist(&target)
+        .map_err(|error| format!("替换目标文件失败: {}", error.error))?;
+
+    Ok(WriteResult {
+        path,
+        modified_millis: modified_millis(&target)?,
+    })
+}
+
+#[tauri::command]
+fn watch_file(
+    window: WebviewWindow,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let key = format!("{}::{path}", window.label());
+    let mut watchers = state
+        .watchers
+        .lock()
+        .map_err(|_| "文件监听器状态不可用".to_string())?;
+    if watchers.contains_key(&key) {
+        return Ok(());
+    }
+
+    let watched_path = PathBuf::from(&path);
+    let watched_payload = path.clone();
+    let watched_parent = watched_path
+        .parent()
+        .ok_or_else(|| "监听路径无效".to_string())?
+        .to_path_buf();
+    let event_window = window.clone();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = result {
+            let targets_file = event
+                .paths
+                .iter()
+                .any(|event_path| event_path == &watched_path);
+            if targets_file
+                && matches!(
+                    event.kind,
+                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+                )
+            {
+                let _ = event_window.emit(
+                    "external-file-change",
+                    FileChangedPayload {
+                        path: watched_payload.clone(),
+                    },
+                );
+            }
+        }
+    })
+    .map_err(|error| format!("无法创建文件监听器: {error}"))?;
+    watcher
+        .watch(&watched_parent, RecursiveMode::NonRecursive)
+        .map_err(|error| format!("无法监听文件: {error}"))?;
+    watchers.insert(key, watcher);
+    Ok(())
+}
+
+static WINDOW_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[tauri::command]
+fn new_window(app: tauri::AppHandle) -> Result<(), String> {
+    let sequence = WINDOW_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut window_config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or_else(|| "缺少初始窗口配置".to_string())?;
+    window_config.label = format!("editor-{timestamp}-{sequence}");
+
+    WebviewWindowBuilder::from_config(&app, &window_config)
+        .map_err(|error| format!("读取窗口配置失败: {error}"))?
+        .build()
+        .map_err(|error| format!("创建窗口失败: {error}"))?;
+    Ok(())
+}
+
+fn recovery_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法获取应用数据目录: {error}"))?
+        .join("recovery");
+    fs::create_dir_all(&directory).map_err(|error| format!("无法创建恢复目录: {error}"))?;
+    Ok(directory)
+}
+
+fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法获取应用数据目录: {error}"))?
+        .join("plugins");
+    fs::create_dir_all(&directory).map_err(|error| format!("无法创建插件目录: {error}"))?;
+
+    let declaration = directory.join("chips-plugin.d.ts");
+    if !declaration.exists() {
+        fs::write(
+            &declaration,
+            include_str!("../../examples/plugins/chips-plugin.d.ts"),
+        )
+        .map_err(|error| format!("无法创建插件类型声明: {error}"))?;
+    }
+
+    let example = directory.join("selection-tools.ts.disabled");
+    if !example.exists() {
+        fs::write(
+            &example,
+            include_str!("../../examples/plugins/selection-tools.ts"),
+        )
+        .map_err(|error| format!("无法创建插件示例: {error}"))?;
+    }
+    Ok(directory)
+}
+
+fn is_runtime_plugin(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("ts" | "js" | "mjs")
+    )
+}
+
+#[tauri::command]
+fn list_runtime_plugins(app: tauri::AppHandle) -> Result<RuntimePluginListing, String> {
+    let directory = runtime_plugin_dir(&app)?;
+    let mut paths = fs::read_dir(&directory)
+        .map_err(|error| format!("无法读取插件目录: {error}"))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_runtime_plugin(path))
+        .collect::<Vec<_>>();
+    paths.sort();
+
+    let mut sources = Vec::with_capacity(paths.len());
+    for path in paths {
+        let source = fs::read_to_string(&path)
+            .map_err(|error| format!("无法读取插件 {}: {error}", path.display()))?;
+        sources.push(RuntimePluginSource {
+            name: path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("plugin.ts")
+                .to_string(),
+            path: path.to_string_lossy().into_owned(),
+            source,
+            modified_millis: modified_millis(&path)?,
+        });
+    }
+
+    Ok(RuntimePluginListing {
+        directory: directory.to_string_lossy().into_owned(),
+        sources,
+    })
+}
+
+#[tauri::command]
+fn watch_runtime_plugins(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let directory = runtime_plugin_dir(&app)?;
+    let key = format!("{}::runtime-plugins", window.label());
+    let mut watchers = state
+        .watchers
+        .lock()
+        .map_err(|_| "插件监听器状态不可用".to_string())?;
+    if watchers.contains_key(&key) {
+        return Ok(());
+    }
+
+    let event_window = window.clone();
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        if let Ok(event) = result {
+            let has_plugin_file = event.paths.iter().any(|path| is_runtime_plugin(path));
+            if has_plugin_file
+                && matches!(
+                    event.kind,
+                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+                )
+            {
+                let _ = event_window.emit("runtime-plugins-changed", ());
+            }
+        }
+    })
+    .map_err(|error| format!("无法创建插件监听器: {error}"))?;
+    watcher
+        .watch(&directory, RecursiveMode::NonRecursive)
+        .map_err(|error| format!("无法监听插件目录: {error}"))?;
+    watchers.insert(key, watcher);
+    Ok(())
+}
+
+fn safe_snapshot_name(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || *character == '-' || *character == '_'
+        })
+        .collect();
+    format!("{}.json", if safe.is_empty() { "snapshot" } else { &safe })
+}
+
+#[tauri::command]
+fn save_recovery_snapshot(app: tauri::AppHandle, snapshot: RecoverySnapshot) -> Result<(), String> {
+    let target = recovery_dir(&app)?.join(safe_snapshot_name(&snapshot.id));
+    let parent = target.parent().ok_or_else(|| "恢复路径无效".to_string())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("无法创建恢复临时文件: {error}"))?;
+    serde_json::to_writer(&mut temporary, &snapshot)
+        .map_err(|error| format!("无法序列化恢复快照: {error}"))?;
+    temporary
+        .as_file_mut()
+        .sync_all()
+        .map_err(|error| format!("无法同步恢复快照: {error}"))?;
+    temporary
+        .persist(&target)
+        .map_err(|error| format!("无法保存恢复快照: {}", error.error))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn list_recovery_snapshots(app: tauri::AppHandle) -> Result<Vec<RecoverySnapshot>, String> {
+    let mut snapshots: Vec<RecoverySnapshot> = Vec::new();
+    for entry in
+        fs::read_dir(recovery_dir(&app)?).map_err(|error| format!("无法读取恢复目录: {error}"))?
+    {
+        let path = entry
+            .map_err(|error| format!("无法读取恢复项: {error}"))?
+            .path();
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        if let Ok(file) = fs::File::open(path) {
+            if let Ok(snapshot) = serde_json::from_reader(file) {
+                snapshots.push(snapshot);
+            }
+        }
+    }
+    snapshots.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.saved_at));
+    Ok(snapshots)
+}
+
+#[tauri::command]
+fn delete_recovery_snapshot(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let path = recovery_dir(&app)?.join(safe_snapshot_name(&id));
+    if path.exists() {
+        fs::remove_file(path).map_err(|error| format!("无法删除恢复快照: {error}"))?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState::default())
+        .setup(|app| {
+            let handle = app.handle();
+
+            let app_menu = SubmenuBuilder::new(handle, "Chips")
+                .about(None)
+                .separator()
+                .hide_with_text("隐藏 Chips")
+                .hide_others_with_text("隐藏其他")
+                .show_all_with_text("显示全部")
+                .separator()
+                .quit_with_text("退出 Chips")
+                .build()?;
+
+            let new_file =
+                MenuItem::with_id(handle, "new_file", "新建文件", true, Some("CmdOrCtrl+N"))?;
+            let new_window = MenuItem::with_id(
+                handle,
+                "new_window",
+                "新建窗口",
+                true,
+                Some("CmdOrCtrl+Shift+N"),
+            )?;
+            let open_file =
+                MenuItem::with_id(handle, "open_file", "打开…", true, Some("CmdOrCtrl+O"))?;
+            let save_file =
+                MenuItem::with_id(handle, "save_file", "保存", true, Some("CmdOrCtrl+S"))?;
+            let save_as = MenuItem::with_id(
+                handle,
+                "save_as",
+                "另存为…",
+                true,
+                Some("CmdOrCtrl+Shift+S"),
+            )?;
+            let close_tab =
+                MenuItem::with_id(handle, "close_tab", "关闭标签页", true, Some("CmdOrCtrl+W"))?;
+            let file_menu = SubmenuBuilder::new(handle, "文件")
+                .items(&[&new_file, &new_window])
+                .separator()
+                .item(&open_file)
+                .separator()
+                .items(&[&save_file, &save_as])
+                .separator()
+                .item(&close_tab)
+                .build()?;
+
+            let undo = MenuItem::with_id(handle, "undo", "撤销", true, Some("CmdOrCtrl+Z"))?;
+            let redo = MenuItem::with_id(handle, "redo", "重做", true, Some("CmdOrCtrl+Shift+Z"))?;
+            let find = MenuItem::with_id(handle, "find", "查找与替换…", true, Some("CmdOrCtrl+F"))?;
+            let goto_line =
+                MenuItem::with_id(handle, "goto_line", "跳转到行…", true, Some("CmdOrCtrl+G"))?;
+            let edit_menu = SubmenuBuilder::new(handle, "编辑")
+                .items(&[&undo, &redo])
+                .separator()
+                .cut_with_text("剪切")
+                .copy_with_text("复制")
+                .paste_with_text("粘贴")
+                .select_all_with_text("全选")
+                .separator()
+                .items(&[&find, &goto_line])
+                .build()?;
+
+            let recent_files =
+                MenuItem::with_id(handle, "sidebar_files", "最近文件", true, None::<&str>)?;
+            let outline =
+                MenuItem::with_id(handle, "sidebar_outline", "文档大纲", true, None::<&str>)?;
+            let recovery =
+                MenuItem::with_id(handle, "sidebar_recovery", "恢复快照", true, None::<&str>)?;
+            let word_wrap = MenuItem::with_id(
+                handle,
+                "toggle_word_wrap",
+                "切换自动换行",
+                true,
+                Some("Alt+Z"),
+            )?;
+            let auto_save = MenuItem::with_id(
+                handle,
+                "toggle_auto_save",
+                "切换自动保存",
+                true,
+                None::<&str>,
+            )?;
+            let split_up =
+                MenuItem::with_id(handle, "split_up", "向上拆分编辑器", true, None::<&str>)?;
+            let split_down =
+                MenuItem::with_id(handle, "split_down", "向下拆分编辑器", true, None::<&str>)?;
+            let split_left =
+                MenuItem::with_id(handle, "split_left", "向左拆分编辑器", true, None::<&str>)?;
+            let split_right = MenuItem::with_id(
+                handle,
+                "split_right",
+                "向右拆分编辑器",
+                true,
+                Some("CmdOrCtrl+\\"),
+            )?;
+            let view_menu = SubmenuBuilder::new(handle, "视图")
+                .items(&[&recent_files, &outline, &recovery])
+                .separator()
+                .items(&[&word_wrap, &auto_save])
+                .separator()
+                .items(&[&split_up, &split_down, &split_left, &split_right])
+                .build()?;
+
+            let format_document = MenuItem::with_id(
+                handle,
+                "format_document",
+                "格式化文档",
+                true,
+                Some("Alt+Shift+F"),
+            )?;
+            let compare_document = MenuItem::with_id(
+                handle,
+                "compare_document",
+                "与下一个标签页比较",
+                true,
+                None::<&str>,
+            )?;
+            let plugin_commands = MenuItem::with_id(
+                handle,
+                "plugin_commands",
+                "扩展命令…",
+                true,
+                Some("CmdOrCtrl+Shift+P"),
+            )?;
+            let reload_plugins =
+                MenuItem::with_id(handle, "reload_plugins", "重新加载插件", true, None::<&str>)?;
+            let open_plugin_directory = MenuItem::with_id(
+                handle,
+                "open_plugin_directory",
+                "打开插件目录",
+                true,
+                None::<&str>,
+            )?;
+            let extension_menu = SubmenuBuilder::new(handle, "扩展")
+                .items(&[&format_document, &compare_document, &plugin_commands])
+                .separator()
+                .items(&[&reload_plugins, &open_plugin_directory])
+                .build()?;
+
+            let window_menu = SubmenuBuilder::new(handle, "窗口")
+                .minimize_with_text("最小化")
+                .maximize_with_text("缩放")
+                .fullscreen_with_text("进入全屏")
+                .build()?;
+
+            let menu = MenuBuilder::new(handle)
+                .items(&[
+                    &app_menu,
+                    &file_menu,
+                    &edit_menu,
+                    &view_menu,
+                    &extension_menu,
+                    &window_menu,
+                ])
+                .build()?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| {
+                let windows = app.webview_windows();
+                let focused = windows
+                    .values()
+                    .find(|window| window.is_focused().unwrap_or(false))
+                    .or_else(|| windows.values().next());
+                if let Some(window) = focused {
+                    let _ = window.emit("app-menu", event.id().0.as_str());
+                }
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            read_text_file,
+            write_text_file,
+            watch_file,
+            new_window,
+            save_recovery_snapshot,
+            list_recovery_snapshots,
+            delete_recovery_snapshot,
+            list_runtime_plugins,
+            watch_runtime_plugins,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Chips");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_and_normalizes_crlf() {
+        let (content, line_ending) = line_ending_and_normalized("first\r\nsecond\r\n".to_string());
+        assert_eq!(content, "first\nsecond\n");
+        assert_eq!(line_ending, "CRLF");
+    }
+
+    #[test]
+    fn decodes_utf8_and_gbk() {
+        let (utf8, utf8_label) = decode_bytes("你好 Chips".as_bytes(), None).unwrap();
+        assert_eq!(utf8, "你好 Chips");
+        assert_eq!(utf8_label, "utf-8");
+
+        let (encoded, _, had_errors) = GBK.encode("中文内容");
+        assert!(!had_errors);
+        let (gbk, gbk_label) = decode_bytes(&encoded, Some("gb2312")).unwrap();
+        assert_eq!(gbk, "中文内容");
+        assert_eq!(gbk_label, "gb2312");
+    }
+}

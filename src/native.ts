@@ -1,0 +1,124 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { openPath } from "@tauri-apps/plugin-opener";
+import type { EditorDocument, NativeTextFile, RecoverySnapshot, TextEncoding, LineEnding } from "./types";
+
+export const isTauri = "__TAURI_INTERNALS__" in window;
+
+export async function chooseAndReadFile(): Promise<NativeTextFile | null> {
+  if (!isTauri) return null;
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "文本与代码", extensions: ["txt", "md", "markdown", "json", "js", "jsx", "ts", "tsx", "py"] }],
+  });
+  if (!selected) return null;
+  return invoke<NativeTextFile>("read_text_file", { path: selected });
+}
+
+export async function readFileAtPath(path: string, preferredEncoding?: TextEncoding): Promise<NativeTextFile> {
+  return invoke<NativeTextFile>("read_text_file", { path, preferredEncoding });
+}
+
+export async function saveDocumentFile(document: EditorDocument, saveAs = false): Promise<{ path: string; modifiedMillis: number }> {
+  if (!isTauri) throw new Error("请在 Tauri 桌面窗口中保存文件");
+  let path = document.path;
+  if (!path || saveAs) {
+    const selected = await save({ defaultPath: document.name });
+    if (!selected) throw new DOMException("用户取消了保存", "AbortError");
+    path = selected;
+  }
+  const result = await invoke<{ path: string; modifiedMillis: number }>("write_text_file", {
+    path,
+    content: document.content,
+    encoding: document.encoding,
+    lineEnding: document.lineEnding,
+  });
+  return result;
+}
+
+export async function watchFile(path: string): Promise<void> {
+  if (isTauri) await invoke("watch_file", { path });
+}
+
+export async function onExternalFileChange(callback: (path: string) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  return listen<{ path: string }>("external-file-change", (event) => callback(event.payload.path));
+}
+
+export async function createWindow(): Promise<void> {
+  if (isTauri) await invoke("new_window");
+}
+
+export async function startWindowDrag(): Promise<void> {
+  if (isTauri) await getCurrentWindow().startDragging();
+}
+
+export async function onAppMenu(callback: (command: string) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  return listen<string>("app-menu", (event) => callback(event.payload));
+}
+
+export interface RuntimePluginSource {
+  name: string;
+  path: string;
+  source: string;
+  modifiedMillis: number;
+}
+
+export interface RuntimePluginListing {
+  directory: string;
+  sources: RuntimePluginSource[];
+}
+
+export async function listRuntimePluginSources(): Promise<RuntimePluginListing> {
+  if (!isTauri) return { directory: "", sources: [] };
+  return invoke<RuntimePluginListing>("list_runtime_plugins");
+}
+
+export async function watchRuntimePluginDirectory(): Promise<void> {
+  if (isTauri) await invoke("watch_runtime_plugins");
+}
+
+export async function onRuntimePluginsChanged(callback: () => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  return listen("runtime-plugins-changed", callback);
+}
+
+export async function revealPluginDirectory(path: string): Promise<void> {
+  if (isTauri && path) await openPath(path);
+}
+
+export async function saveRecoverySnapshot(document: EditorDocument): Promise<void> {
+  if (!isTauri || !document.dirty) return;
+  const snapshot: RecoverySnapshot = {
+    id: document.id,
+    path: document.path,
+    name: document.name,
+    content: document.content,
+    encoding: document.encoding,
+    lineEnding: document.lineEnding,
+    language: document.language,
+    savedAt: Date.now(),
+  };
+  await invoke("save_recovery_snapshot", { snapshot });
+}
+
+export async function listRecoverySnapshots(): Promise<RecoverySnapshot[]> {
+  if (!isTauri) return [];
+  return invoke<RecoverySnapshot[]>("list_recovery_snapshots");
+}
+
+export async function deleteRecoverySnapshot(id: string): Promise<void> {
+  if (isTauri) await invoke("delete_recovery_snapshot", { id });
+}
+
+export function normalizeLineEndings(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+export function detectLineEnding(text: string): LineEnding {
+  return text.includes("\r\n") ? "CRLF" : "LF";
+}
