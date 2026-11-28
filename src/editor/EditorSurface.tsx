@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentLess, insertTab } from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentUnit } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap, selectNextOccurrence } from "@codemirror/search";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
@@ -80,7 +80,7 @@ export function EditorSurface(props: EditorSurfaceProps) {
     const customKeys = keymap.of([
       { key: "Mod-d", run: selectNextOccurrence },
       { key: "Mod-g", run: () => { callbacks.current.onGotoRequest(); return true; } },
-      indentWithTab,
+      { key: "Tab", run: insertTab, shift: indentLess },
       ...closeBracketsKeymap,
       ...searchKeymap,
       ...foldKeymap,
@@ -160,7 +160,10 @@ export function EditorSurface(props: EditorSurfaceProps) {
   useEffect(() => {
     if (props.active) {
       const view = viewRef.current;
-      requestAnimationFrame(() => view?.requestMeasure());
+      requestAnimationFrame(() => {
+        view?.requestMeasure();
+        view?.focus();
+      });
     }
   }, [props.active]);
 

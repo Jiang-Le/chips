@@ -372,12 +372,10 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     fs::create_dir_all(&directory).map_err(|error| format!("无法创建插件目录: {error}"))?;
 
     let declaration = directory.join("chips-plugin.d.ts");
-    if !declaration.exists() {
-        fs::write(
-            &declaration,
-            include_str!("../../examples/plugins/chips-plugin.d.ts"),
-        )
-        .map_err(|error| format!("无法创建插件类型声明: {error}"))?;
+    let declaration_source = include_str!("../../examples/plugins/chips-plugin.d.ts");
+    if fs::read_to_string(&declaration).ok().as_deref() != Some(declaration_source) {
+        fs::write(&declaration, declaration_source)
+            .map_err(|error| format!("无法更新插件类型声明: {error}"))?;
     }
 
     let example_directory = directory.join("selection-tools.disabled");

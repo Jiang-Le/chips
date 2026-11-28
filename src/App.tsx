@@ -41,7 +41,7 @@ import {
 import { staticPlugins } from "./plugins";
 import { CommandPalette, type PluginCommandEntry } from "./plugins/CommandPalette";
 import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
-import type { EditorCommand, PluginContext } from "./plugins/sdk";
+import type { EditorCommand, PluginContext, PluginDocument } from "./plugins/sdk";
 import {
   canonicalizeShortcut,
   effectiveCommandShortcut,
@@ -61,7 +61,6 @@ import type {
   TextEncoding,
 } from "./types";
 
-const RECENT_KEY = "chips.recent-files.v1";
 const PREFS_KEY = "chips.preferences.v1";
 const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
 const RESERVED_COMMAND_SHORTCUTS = new Set([
@@ -167,7 +166,6 @@ export function App() {
     autoSave: false,
     ...storedJson<Partial<EditorPreferences>>(PREFS_KEY, {}),
   }));
-  const [recentFiles, setRecentFiles] = useState<string[]>(() => storedJson(RECENT_KEY, []));
   const [openedDirectory, setOpenedDirectory] = useState<NativeDirectoryListing>();
   const [directoryEntries, setDirectoryEntries] = useState<Record<string, NativeDirectoryEntry[]>>({});
   const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set());
@@ -204,6 +202,7 @@ export function App() {
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
   const toastTimer = useRef<number | undefined>(undefined);
   const pluginReloadTimer = useRef<number | undefined>(undefined);
+  const pluginDocumentIds = useRef(new Map<string, string>());
   const documentsRef = useRef(documents);
   const workspaceRef = useRef(workspace);
   const preferencesRef = useRef(preferences);
@@ -261,6 +260,27 @@ export function App() {
     activateDocument(document.id);
   }, [activateDocument]);
 
+  const openPluginDocument = useCallback((pluginDocument: PluginDocument) => {
+    const existingId = pluginDocumentIds.current.get(pluginDocument.key);
+    if (existingId && documentsRef.current.some((document) => document.id === existingId)) {
+      activateDocument(existingId);
+      return;
+    }
+
+    const document: EditorDocument = {
+      id: newId(),
+      name: pluginDocument.name,
+      content: pluginDocument.content,
+      encoding: "utf-8",
+      lineEnding: "LF",
+      language: pluginDocument.language ?? languageFromName(pluginDocument.name),
+      dirty: false,
+    };
+    pluginDocumentIds.current.set(pluginDocument.key, document.id);
+    setDocuments((current) => [...current, document]);
+    activateDocument(document.id);
+  }, [activateDocument]);
+
   const splitEditor = useCallback((direction: SplitDirection = "right", groupId?: string, documentId?: string) => {
     setWorkspace((current) => {
       const targetGroup = getEditorGroup(current, groupId ?? current.activeGroupId);
@@ -295,17 +315,10 @@ export function App() {
       return undefined;
     },
     updateDocument,
+    openDocument: openPluginDocument,
     openComparison: (leftDocumentId, rightDocumentId) => setComparison({ left: leftDocumentId, right: rightDocumentId }),
     notify,
-  }), [notify, updateDocument]);
-
-  const addRecent = useCallback((path: string) => {
-    setRecentFiles((current) => {
-      const next = [path, ...current.filter((item) => item !== path)].slice(0, 12);
-      localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-      return next;
-    });
-  }, []);
+  }), [notify, openPluginDocument, updateDocument]);
 
   const reloadPlugins = useCallback(async (announce = false) => {
     try {
@@ -345,9 +358,8 @@ export function App() {
       setDocuments((current) => [...current, document]);
       activateDocument(document.id);
     }
-    addRecent(file.path);
     await watchFile(file.path);
-  }, [activateDocument, addRecent]);
+  }, [activateDocument]);
 
   const openFile = useCallback(async () => {
     try {
@@ -433,19 +445,6 @@ export function App() {
     }
   }, [notify, openNative]);
 
-  const openRecent = useCallback(async (path: string) => {
-    try {
-      await openNative(await readFileAtPath(path));
-    } catch {
-      setRecentFiles((current) => {
-        const next = current.filter((item) => item !== path);
-        localStorage.setItem(RECENT_KEY, JSON.stringify(next));
-        return next;
-      });
-      notify("文件已移动或无法读取");
-    }
-  }, [notify, openNative]);
-
   const saveById = useCallback(async (id: string, saveAs = false, silent = false): Promise<boolean> => {
     const document = documentsRef.current.find((item) => item.id === id);
     if (!document) return false;
@@ -461,7 +460,6 @@ export function App() {
         dirty: false,
         lastModified: result.modifiedMillis,
       } : item));
-      addRecent(result.path);
       await watchFile(result.path);
       await deleteRecoverySnapshot(id);
       if (!silent) notify("已保存");
@@ -471,7 +469,7 @@ export function App() {
       notify(`保存失败 · ${String(error)}`);
       return false;
     }
-  }, [addRecent, notify]);
+  }, [notify]);
 
   const closeDocument = useCallback(async (groupId: string, id: string) => {
     const document = documentsRef.current.find((item) => item.id === id);
@@ -964,13 +962,6 @@ export function App() {
                     : renderDirectoryEntries(openedDirectory.path)}
                 </div>}
               </section>}
-              <section className="recent-section">
-                <div className="sidebar-subheading">最近文件</div>
-                <div className="sidebar-list recent-list">
-                  {recentFiles.length === 0 && <div className="empty-state compact">打开的文件会出现在这里</div>}
-                  {recentFiles.map((path) => <button key={path} onClick={() => void openRecent(path)}><strong>{path.split(/[\\/]/).pop()}</strong><small>{shortPath(path)}</small></button>)}
-                </div>
-              </section>
             </div>
           </>}
           {sidebar === "outline" && <>

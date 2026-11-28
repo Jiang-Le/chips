@@ -57,8 +57,6 @@ button { color: inherit; }
 .tree-kind { width: 11px; flex: 0 0 11px; color: #697589; font: 11px "IBM Plex Mono"; text-align: center; }
 .directory-entry.directory .tree-kind { color: #ba8e42; }
 .tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-subheading { height: 28px; display: flex; align-items: center; padding: 0 12px; color: #68758a; font-size: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
-.recent-list { height: auto; overflow: visible; padding-top: 0; }
 
 .main-pane { min-width: 0; min-height: 0; display: grid; grid-template-rows: 1fr 25px; background: #11151d; }
 .notification-card button.primary { background: #eab24e; color: #17130d; font-weight: 600; }

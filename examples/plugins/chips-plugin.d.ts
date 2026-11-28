@@ -18,11 +18,19 @@ declare module "@chips/plugin" {
     lastModified?: number;
   }
 
+  export interface PluginDocument {
+    key: string;
+    name: string;
+    content: string;
+    language?: "text" | "markdown" | "json" | "javascript" | "python";
+  }
+
   export interface PluginContext {
     getActiveDocument(): EditorDocument;
     getDocuments(): readonly EditorDocument[];
     getEditorView(documentId?: string): EditorView | undefined;
     updateDocument(documentId: string, updater: (document: EditorDocument) => EditorDocument): void;
+    openDocument(document: PluginDocument): void;
     openComparison(leftDocumentId: string, rightDocumentId: string): void;
     notify(message: string): void;
   }
