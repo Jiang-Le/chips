@@ -11,6 +11,7 @@ export interface EditorDocument {
   lineEnding: LineEnding;
   language: LanguageId;
   dirty: boolean;
+  readOnly?: boolean;
   lastModified?: number;
 }
 

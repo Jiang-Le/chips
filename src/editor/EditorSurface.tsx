@@ -39,7 +39,9 @@ export function EditorSurface(props: EditorSurfaceProps) {
   const wrap = useRef(new Compartment());
   const tab = useRef(new Compartment());
   const language = useRef(new Compartment());
+  const readOnly = useRef(new Compartment());
   const pluginExtensions = useRef(new Compartment());
+  const syncingDocument = useRef(false);
   const callbacks = useRef(props);
   callbacks.current = props;
 
@@ -47,7 +49,9 @@ export function EditorSurface(props: EditorSurfaceProps) {
     if (!host.current) return;
 
     const updateListener = EditorView.updateListener.of((update) => {
-      if (update.docChanged) callbacks.current.onChange(props.document.id, update.state.doc.toString());
+      if (update.docChanged && !syncingDocument.current) {
+        callbacks.current.onChange(props.document.id, update.state.doc.toString());
+      }
       if (update.selectionSet || update.docChanged) {
         const main = update.state.selection.main;
         const line = update.state.doc.lineAt(main.head);
@@ -113,6 +117,10 @@ export function EditorSurface(props: EditorSurfaceProps) {
       wrap.current.of(props.preferences.wordWrap ? EditorView.lineWrapping : []),
       tab.current.of(EditorState.tabSize.of(props.preferences.tabSize)),
       language.current.of(languageExtension(props.document.language)),
+      readOnly.current.of([
+        EditorState.readOnly.of(Boolean(props.document.readOnly)),
+        EditorView.editable.of(!props.document.readOnly),
+      ]),
       chipsTheme,
       pluginExtensions.current.of(props.extraExtensions ?? []),
     ];
@@ -135,7 +143,12 @@ export function EditorSurface(props: EditorSurfaceProps) {
     if (!view) return;
     const current = view.state.doc.toString();
     if (current !== props.document.content) {
-      view.dispatch({ changes: { from: 0, to: current.length, insert: props.document.content } });
+      syncingDocument.current = true;
+      try {
+        view.dispatch({ changes: { from: 0, to: current.length, insert: props.document.content } });
+      } finally {
+        syncingDocument.current = false;
+      }
     }
   }, [props.document.content]);
 
@@ -147,9 +160,13 @@ export function EditorSurface(props: EditorSurfaceProps) {
         wrap.current.reconfigure(props.preferences.wordWrap ? EditorView.lineWrapping : []),
         tab.current.reconfigure(EditorState.tabSize.of(props.preferences.tabSize)),
         language.current.reconfigure(languageExtension(props.document.language)),
+        readOnly.current.reconfigure([
+          EditorState.readOnly.of(Boolean(props.document.readOnly)),
+          EditorView.editable.of(!props.document.readOnly),
+        ]),
       ],
     });
-  }, [props.preferences.wordWrap, props.preferences.tabSize, props.document.language]);
+  }, [props.preferences.wordWrap, props.preferences.tabSize, props.document.language, props.document.readOnly]);
 
   useEffect(() => {
     const view = viewRef.current;

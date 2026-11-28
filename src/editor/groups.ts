@@ -102,8 +102,8 @@ export function splitEditorGroup(
   groupId: string,
   documentId: string,
   direction: SplitDirection,
+  newGroupId = createId(),
 ): EditorWorkspace {
-  const newGroupId = createId();
   const orientation = direction === "left" || direction === "right" ? "horizontal" : "vertical";
   const before = direction === "left" || direction === "up";
   return {

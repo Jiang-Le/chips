@@ -42,7 +42,15 @@ import { staticPlugins } from "./plugins";
 import { CommandPalette, type PluginCommandEntry } from "./plugins/CommandPalette";
 import { PluginViewHost } from "./plugins/PluginViewHost";
 import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
-import type { EditorCommand, PluginContext, PluginDocument, PluginEditorOptions, PluginView } from "./plugins/sdk";
+import type {
+  EditorCommand,
+  PluginContext,
+  PluginDocument,
+  PluginEditorGroup,
+  PluginEditorOptions,
+  PluginSplitDirection,
+  PluginView,
+} from "./plugins/sdk";
 import {
   canonicalizeShortcut,
   effectiveCommandShortcut,
@@ -190,6 +198,7 @@ export function App() {
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
   const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePluginResult>({ directory: "", plugins: [], errors: [], revision: 0 });
+  const [pluginExtensionRevision, setPluginExtensionRevision] = useState(0);
   const editorViews = useRef(new Map<string, EditorView>());
   const pointerDrag = useRef<{
     groupId: string;
@@ -266,8 +275,9 @@ export function App() {
   const openPluginDocument = useCallback((pluginDocument: PluginDocument) => {
     const existingId = pluginDocumentIds.current.get(pluginDocument.key);
     if (existingId && documentsRef.current.some((document) => document.id === existingId)) {
-      activateDocument(existingId);
-      return;
+      const existingGroup = workspaceRef.current.groups.find((group) => group.documentIds.includes(existingId));
+      activateDocument(existingId, existingGroup?.id);
+      return existingId;
     }
 
     const document: EditorDocument = {
@@ -278,10 +288,12 @@ export function App() {
       lineEnding: "LF",
       language: pluginDocument.language ?? languageFromName(pluginDocument.name),
       dirty: false,
+      readOnly: pluginDocument.readOnly,
     };
     pluginDocumentIds.current.set(pluginDocument.key, document.id);
     setDocuments((current) => [...current, document]);
     activateDocument(document.id);
+    return document.id;
   }, [activateDocument]);
 
   const getPluginDocumentExtensions = useCallback((documentId: string, options?: PluginEditorOptions): Extension[] => {
@@ -292,6 +304,48 @@ export function App() {
       languageExtension(document.language),
       ...(options?.readOnly ? [EditorState.readOnly.of(true)] : []),
     ];
+  }, []);
+
+  const getPluginEditorGroups = useCallback((): PluginEditorGroup[] => (
+    workspaceRef.current.groups.map((group) => ({
+      id: group.id,
+      documentIds: [...group.documentIds],
+      activeDocumentId: group.activeDocumentId,
+    }))
+  ), []);
+
+  const getActivePluginEditorGroup = useCallback((): PluginEditorGroup => {
+    const group = getEditorGroup(workspaceRef.current);
+    return { id: group.id, documentIds: [...group.documentIds], activeDocumentId: group.activeDocumentId };
+  }, []);
+
+  const showPluginDocument = useCallback((documentId: string, groupId = workspaceRef.current.activeGroupId) => {
+    setWorkspace((current) => current.groups.some((group) => group.id === groupId)
+      ? activateDocumentInGroup(current, groupId, documentId)
+      : current);
+  }, []);
+
+  const splitPluginEditor = useCallback((
+    documentId: string,
+    direction: PluginSplitDirection,
+    groupId = workspaceRef.current.activeGroupId,
+  ) => {
+    const newGroupId = newId();
+    setWorkspace((current) => current.groups.some((group) => group.id === groupId)
+      ? splitEditorGroup(current, groupId, documentId, direction, newGroupId)
+      : current);
+    return newGroupId;
+  }, []);
+
+  const movePluginDocument = useCallback((documentId: string, sourceGroupId: string, targetGroupId: string) => {
+    setWorkspace((current) => current.groups.some((group) => group.id === sourceGroupId)
+      && current.groups.some((group) => group.id === targetGroupId)
+      ? moveDocumentToGroup(current, sourceGroupId, targetGroupId, documentId)
+      : current);
+  }, []);
+
+  const refreshPluginEditorExtensions = useCallback(() => {
+    setPluginExtensionRevision((current) => current + 1);
   }, []);
 
   const subscribeToDocuments = useCallback((listener: (documents: readonly EditorDocument[]) => void) => {
@@ -341,14 +395,20 @@ export function App() {
       }
       return undefined;
     },
+    getEditorGroups: getPluginEditorGroups,
+    getActiveEditorGroup: getActivePluginEditorGroup,
     getDocumentExtensions: getPluginDocumentExtensions,
     updateDocument,
     openDocument: openPluginDocument,
+    showDocument: showPluginDocument,
+    splitEditor: splitPluginEditor,
+    moveDocument: movePluginDocument,
+    refreshEditorExtensions: refreshPluginEditorExtensions,
     onDocumentsChanged: subscribeToDocuments,
     openView: openPluginView,
     closeView: closePluginView,
     notify,
-  }), [closePluginView, getPluginDocumentExtensions, notify, openPluginDocument, openPluginView, subscribeToDocuments, updateDocument]);
+  }), [closePluginView, getActivePluginEditorGroup, getPluginDocumentExtensions, getPluginEditorGroups, movePluginDocument, notify, openPluginDocument, openPluginView, refreshPluginEditorExtensions, showPluginDocument, splitPluginEditor, subscribeToDocuments, updateDocument]);
 
   const reloadPlugins = useCallback(async (announce = false) => {
     try {
@@ -951,7 +1011,7 @@ export function App() {
               active={visible}
               preferences={preferences}
               extraExtensions={activePlugins.flatMap((plugin) => plugin.editorExtensions?.(document) ?? [])}
-              extraExtensionsKey={`${runtimePlugins.revision}:${document.language}`}
+              extraExtensionsKey={`${runtimePlugins.revision}:${pluginExtensionRevision}:${document.language}:${document.readOnly ? 1 : 0}`}
               onChange={(id, content) => updateDocument(id, (current) => ({ ...current, content, dirty: true }))}
               onCursor={(info) => {
                 const current = workspaceRef.current;
@@ -1031,9 +1091,9 @@ export function App() {
             <div><span>Ln {cursor.line}, Col {cursor.column}</span>{cursor.selections > 1 && <span>{cursor.selections} 个光标</span>}{cursor.selectedCharacters > 0 && <span>已选 {cursor.selectedCharacters}</span>}</div>
             <div>
               <span>{wordCount(activeDocument.content)} 字</span>
-              <select value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
-              <select value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
-              <select value={activeDocument.language} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, language: event.target.value as LanguageId }))}><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="javascript">JavaScript / TypeScript</option><option value="python">Python</option></select>
+              <select disabled={activeDocument.readOnly} value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
+              <select disabled={activeDocument.readOnly} value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
+              <select disabled={activeDocument.readOnly} value={activeDocument.language} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, language: event.target.value as LanguageId }))}><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="javascript">JavaScript / TypeScript</option><option value="python">Python</option></select>
             </div>
           </footer>
         </main>

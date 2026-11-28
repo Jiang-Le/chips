@@ -15,6 +15,7 @@ declare module "@chips/plugin" {
     lineEnding: "LF" | "CRLF";
     language: "text" | "markdown" | "json" | "javascript" | "python";
     dirty: boolean;
+    readOnly?: boolean;
     lastModified?: number;
   }
 
@@ -23,6 +24,15 @@ declare module "@chips/plugin" {
     name: string;
     content: string;
     language?: "text" | "markdown" | "json" | "javascript" | "python";
+    readOnly?: boolean;
+  }
+
+  export type PluginSplitDirection = "up" | "down" | "left" | "right";
+
+  export interface PluginEditorGroup {
+    id: string;
+    documentIds: readonly string[];
+    activeDocumentId: string | null;
   }
 
   export interface PluginEditorOptions {
@@ -43,9 +53,15 @@ declare module "@chips/plugin" {
     getActiveDocument(): EditorDocument;
     getDocuments(): readonly EditorDocument[];
     getEditorView(documentId?: string): EditorView | undefined;
+    getEditorGroups(): readonly PluginEditorGroup[];
+    getActiveEditorGroup(): PluginEditorGroup;
     getDocumentExtensions(documentId: string, options?: PluginEditorOptions): Extension[];
     updateDocument(documentId: string, updater: (document: EditorDocument) => EditorDocument): void;
-    openDocument(document: PluginDocument): void;
+    openDocument(document: PluginDocument): string;
+    showDocument(documentId: string, groupId?: string): void;
+    splitEditor(documentId: string, direction: PluginSplitDirection, groupId?: string): string;
+    moveDocument(documentId: string, sourceGroupId: string, targetGroupId: string): void;
+    refreshEditorExtensions(): void;
     onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
     openView(view: PluginView): void;
     closeView(key?: string): void;
@@ -70,10 +86,21 @@ declare module "@chips/plugin" {
 
   export const codemirror: {
     Compartment: any;
-    Decoration: any;
+    Decoration: {
+      readonly none: any;
+      line(spec: { class: string }): { range(from: number): any };
+      set(ranges: readonly any[], sort?: boolean): any;
+    };
     EditorSelection: any;
     EditorState: any;
-    EditorView: any;
+    EditorView: {
+      new(options?: any): EditorView;
+      decorations: {
+        of(source: (view: EditorView) => any): Extension;
+      };
+      baseTheme(spec: Record<string, any>): Extension;
+      theme(spec: Record<string, any>): Extension;
+    };
     Facet: any;
     keymap: any;
     MergeView: any;
@@ -82,7 +109,11 @@ declare module "@chips/plugin" {
     syntaxTree: any;
     ViewPlugin: any;
     WidgetType: any;
-    diff: any;
+    diff(
+      left: string,
+      right: string,
+      config?: { scanLimit?: number; timeout?: number },
+    ): Array<{ fromA: number; toA: number; fromB: number; toB: number }>;
     unifiedMergeView: any;
   };
 }

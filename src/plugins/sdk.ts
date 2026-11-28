@@ -17,6 +17,15 @@ export interface PluginDocument {
   name: string;
   content: string;
   language?: LanguageId;
+  readOnly?: boolean;
+}
+
+export type PluginSplitDirection = "up" | "down" | "left" | "right";
+
+export interface PluginEditorGroup {
+  id: string;
+  documentIds: readonly string[];
+  activeDocumentId: string | null;
 }
 
 export interface PluginEditorOptions {
@@ -37,9 +46,15 @@ export interface PluginContext {
   getActiveDocument(): EditorDocument;
   getDocuments(): readonly EditorDocument[];
   getEditorView(documentId?: string): EditorView | undefined;
+  getEditorGroups(): readonly PluginEditorGroup[];
+  getActiveEditorGroup(): PluginEditorGroup;
   getDocumentExtensions(documentId: string, options?: PluginEditorOptions): Extension[];
   updateDocument(documentId: string, updater: (document: EditorDocument) => EditorDocument): void;
-  openDocument(document: PluginDocument): void;
+  openDocument(document: PluginDocument): string;
+  showDocument(documentId: string, groupId?: string): void;
+  splitEditor(documentId: string, direction: PluginSplitDirection, groupId?: string): string;
+  moveDocument(documentId: string, sourceGroupId: string, targetGroupId: string): void;
+  refreshEditorExtensions(): void;
   onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
   openView(view: PluginView): void;
   closeView(key?: string): void;

@@ -389,6 +389,20 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         )
         .map_err(|error| format!("无法创建插件示例: {error}"))?;
     }
+
+    let comparison_directory = directory.join("document-compare");
+    let disabled_comparison_directory = directory.join("document-compare.disabled");
+    let comparison = comparison_directory.join("index.ts");
+    let disabled_comparison = disabled_comparison_directory.join("index.ts");
+    if !comparison.exists() && !disabled_comparison.exists() {
+        fs::create_dir_all(&comparison_directory)
+            .map_err(|error| format!("无法创建文档比较插件目录: {error}"))?;
+        fs::write(
+            &comparison,
+            include_str!("../../examples/plugins/document-compare/index.ts"),
+        )
+        .map_err(|error| format!("无法创建文档比较插件: {error}"))?;
+    }
     Ok(directory)
 }
 
