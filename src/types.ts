@@ -23,6 +23,18 @@ export interface NativeTextFile {
   modifiedMillis: number;
 }
 
+export interface NativeDirectoryEntry {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+}
+
+export interface NativeDirectoryListing {
+  path: string;
+  name: string;
+  entries: NativeDirectoryEntry[];
+}
+
 export interface CursorInfo {
   line: number;
   column: number;

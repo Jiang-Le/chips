@@ -3,7 +3,14 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { openPath } from "@tauri-apps/plugin-opener";
-import type { EditorDocument, NativeTextFile, RecoverySnapshot, TextEncoding, LineEnding } from "./types";
+import type {
+  EditorDocument,
+  NativeDirectoryListing,
+  NativeTextFile,
+  RecoverySnapshot,
+  TextEncoding,
+  LineEnding,
+} from "./types";
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -12,10 +19,20 @@ export async function chooseAndReadFile(): Promise<NativeTextFile | null> {
   const selected = await open({
     multiple: false,
     directory: false,
-    filters: [{ name: "文本与代码", extensions: ["txt", "md", "markdown", "json", "js", "jsx", "ts", "tsx", "py"] }],
   });
   if (!selected) return null;
   return invoke<NativeTextFile>("read_text_file", { path: selected });
+}
+
+export async function chooseDirectory(): Promise<NativeDirectoryListing | null> {
+  if (!isTauri) return null;
+  const selected = await open({ multiple: false, directory: true });
+  if (!selected) return null;
+  return readDirectory(selected);
+}
+
+export async function readDirectory(path: string): Promise<NativeDirectoryListing> {
+  return invoke<NativeDirectoryListing>("read_directory", { path });
 }
 
 export async function readFileAtPath(path: string, preferredEncoding?: TextEncoding): Promise<NativeTextFile> {

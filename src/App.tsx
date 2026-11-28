@@ -20,6 +20,7 @@ import {
 import { buildOutline, languageFromName } from "./editor/languages";
 import {
   chooseAndReadFile,
+  chooseDirectory,
   createWindow,
   deleteRecoverySnapshot,
   isTauri,
@@ -27,6 +28,7 @@ import {
   onAppMenu,
   onRuntimePluginsChanged,
   onExternalFileChange,
+  readDirectory,
   readFileAtPath,
   revealPluginDirectory,
   saveDocumentFile,
@@ -44,6 +46,8 @@ import type {
   EditorPreferences,
   LanguageId,
   LineEnding,
+  NativeDirectoryEntry,
+  NativeDirectoryListing,
   NativeTextFile,
   RecoverySnapshot,
   TextEncoding,
@@ -97,6 +101,30 @@ function shortPath(path: string): string {
   return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
 }
 
+function normalizedPath(path: string): string {
+  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalized || "/";
+}
+
+function relativePath(filePath: string, directoryPath: string): string | undefined {
+  const file = normalizedPath(filePath);
+  const directory = normalizedPath(directoryPath);
+  const caseInsensitive = /^[A-Za-z]:\//.test(file) || /^[A-Za-z]:\//.test(directory);
+  const comparableFile = caseInsensitive ? file.toLowerCase() : file;
+  const comparableDirectory = caseInsensitive ? directory.toLowerCase() : directory;
+  const prefix = directory === "/" ? "/" : `${comparableDirectory}/`;
+  if (!comparableFile.startsWith(prefix)) return undefined;
+  return file.slice(directory === "/" ? 1 : directory.length + 1);
+}
+
+function breadcrumbPath(filePath: string, directoryPath?: string): string {
+  if (directoryPath) {
+    const relative = relativePath(filePath, directoryPath);
+    if (relative !== undefined) return relative;
+  }
+  return normalizedPath(filePath);
+}
+
 function wordCount(text: string): number {
   const latin = text.match(/[\p{L}\p{N}_'-]+/gu)?.length ?? 0;
   const cjk = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
@@ -115,6 +143,10 @@ export function App() {
     ...storedJson<Partial<EditorPreferences>>(PREFS_KEY, {}),
   }));
   const [recentFiles, setRecentFiles] = useState<string[]>(() => storedJson(RECENT_KEY, []));
+  const [openedDirectory, setOpenedDirectory] = useState<NativeDirectoryListing>();
+  const [directoryEntries, setDirectoryEntries] = useState<Record<string, NativeDirectoryEntry[]>>({});
+  const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set());
+  const [loadingDirectories, setLoadingDirectories] = useState<Set<string>>(() => new Set());
   const [recovery, setRecovery] = useState<RecoverySnapshot[]>([]);
   const [sidebar, setSidebar] = useState<"files" | "outline" | "recovery" | null>(null);
   const [gotoOpen, setGotoOpen] = useState(false);
@@ -259,6 +291,63 @@ export function App() {
       const file = await chooseAndReadFile();
       if (file) await openNative(file);
       else if (!isTauri) notify("文件对话框需要在 Tauri 桌面窗口中运行");
+    } catch (error) {
+      notify(`打开失败 · ${String(error)}`);
+    }
+  }, [notify, openNative]);
+
+  const openDirectory = useCallback(async () => {
+    try {
+      const listing = await chooseDirectory();
+      if (listing) {
+        setOpenedDirectory(listing);
+        setDirectoryEntries({ [listing.path]: listing.entries });
+        setExpandedDirectories(new Set([listing.path]));
+        setLoadingDirectories(new Set());
+        setSidebar("files");
+      } else if (!isTauri) {
+        notify("目录对话框需要在 Tauri 桌面窗口中运行");
+      }
+    } catch (error) {
+      notify(`打开目录失败 · ${String(error)}`);
+    }
+  }, [notify]);
+
+  const toggleDirectory = useCallback(async (path: string) => {
+    if (expandedDirectories.has(path)) {
+      setExpandedDirectories((current) => {
+        const next = new Set(current);
+        next.delete(path);
+        return next;
+      });
+      return;
+    }
+
+    setExpandedDirectories((current) => new Set(current).add(path));
+    if (directoryEntries[path]) return;
+    setLoadingDirectories((current) => new Set(current).add(path));
+    try {
+      const listing = await readDirectory(path);
+      setDirectoryEntries((current) => ({ ...current, [path]: listing.entries }));
+    } catch (error) {
+      setExpandedDirectories((current) => {
+        const next = new Set(current);
+        next.delete(path);
+        return next;
+      });
+      notify(`读取目录失败 · ${String(error)}`);
+    } finally {
+      setLoadingDirectories((current) => {
+        const next = new Set(current);
+        next.delete(path);
+        return next;
+      });
+    }
+  }, [directoryEntries, expandedDirectories, notify]);
+
+  const openDirectoryFile = useCallback(async (path: string) => {
+    try {
+      await openNative(await readFileAtPath(path));
     } catch (error) {
       notify(`打开失败 · ${String(error)}`);
     }
@@ -491,6 +580,7 @@ export function App() {
         case "new_file": createNewDocument(); break;
         case "new_window": void createWindow(); break;
         case "open_file": void openFile(); break;
+        case "open_directory": void openDirectory(); break;
         case "save_file": if (currentDocumentId) void saveById(currentDocumentId); break;
         case "save_as": if (currentDocumentId) void saveById(currentDocumentId, true); break;
         case "close_tab": if (currentDocumentId) void closeDocument(currentGroup.id, currentDocumentId); break;
@@ -523,7 +613,7 @@ export function App() {
       }
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
-  }, [closeDocument, commands, createNewDocument, openFile, reloadPlugins, runCommand, runtimePlugins.directory, saveById, splitEditor, toggleSidebar]);
+  }, [closeDocument, commands, createNewDocument, openDirectory, openFile, reloadPlugins, runCommand, runtimePlugins.directory, saveById, splitEditor, toggleSidebar]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -533,7 +623,8 @@ export function App() {
       const key = event.key.toLowerCase();
       const currentGroup = getEditorGroup(workspaceRef.current);
       const currentDocumentId = currentGroup.activeDocumentId;
-      if (key === "o") { event.preventDefault(); void openFile(); }
+      if (key === "o" && event.shiftKey) { event.preventDefault(); void openDirectory(); }
+      else if (key === "o") { event.preventDefault(); void openFile(); }
       else if (key === "n") { event.preventDefault(); createNewDocument(); }
       else if (key === "s" && currentDocumentId) { event.preventDefault(); void saveById(currentDocumentId, event.shiftKey); }
       else if (key === "w" && currentDocumentId) { event.preventDefault(); void closeDocument(currentGroup.id, currentDocumentId); }
@@ -541,7 +632,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeDocument, createNewDocument, openFile, saveById, splitEditor]);
+  }, [closeDocument, createNewDocument, openDirectory, openFile, saveById, splitEditor]);
 
   const setEncoding = async (encoding: TextEncoding) => {
     if (activeDocument.path && !activeDocument.dirty) {
@@ -574,6 +665,39 @@ export function App() {
     });
   };
 
+  const renderDirectoryEntries = (parentPath: string, depth = 0): React.ReactNode => {
+    return (directoryEntries[parentPath] ?? []).map((entry) => {
+      const expanded = entry.isDirectory && expandedDirectories.has(entry.path);
+      const loading = entry.isDirectory && loadingDirectories.has(entry.path);
+      return <div className="directory-node" key={entry.path}>
+        <button
+          className={`directory-entry ${entry.isDirectory ? "directory" : "file"} ${activeDocument.path === entry.path ? "active" : ""}`}
+          style={{ paddingLeft: 8 + depth * 14 }}
+          title={entry.path}
+          onClick={() => entry.isDirectory ? void toggleDirectory(entry.path) : void openDirectoryFile(entry.path)}
+        >
+          <span className="tree-chevron">{entry.isDirectory ? loading ? "…" : expanded ? "⌄" : "›" : ""}</span>
+          <span className="tree-kind" aria-hidden="true">{entry.isDirectory ? "▰" : "·"}</span>
+          <span className="tree-label">{entry.name}</span>
+        </button>
+        {expanded && renderDirectoryEntries(entry.path, depth + 1)}
+      </div>;
+    });
+  };
+
+  const renderBreadcrumb = (document?: EditorDocument): React.ReactNode => {
+    if (!document?.path) return null;
+    const displayPath = breadcrumbPath(document.path, openedDirectory?.path);
+    const parts = displayPath.split("/").filter(Boolean);
+    return <div className="editor-breadcrumb" title={displayPath}>
+      {displayPath.startsWith("/") && <span className="breadcrumb-part root">/</span>}
+      {parts.map((part, index) => <span className="breadcrumb-section" key={`${part}-${index}`}>
+        {(displayPath.startsWith("/") || index > 0) && <span className="breadcrumb-separator">›</span>}
+        <span className="breadcrumb-part">{part}</span>
+      </span>)}
+    </div>;
+  };
+
   const renderLayout = (node: GroupLayout): React.ReactNode => {
     if (node.kind === "split") {
       return <div className={`split-node ${node.orientation}`} key={node.id}>
@@ -586,9 +710,10 @@ export function App() {
     const groupDocuments = group.documentIds
       .map((id) => documents.find((document) => document.id === id))
       .filter((document): document is EditorDocument => Boolean(document));
+    const groupActiveDocument = groupDocuments.find((document) => document.id === group.activeDocumentId);
 
     return <section
-      className={`editor-group ${group.id === workspace.activeGroupId ? "active-group" : ""} ${group.id === dropTargetGroupId ? "drop-target" : ""}`}
+      className={`editor-group ${groupActiveDocument?.path ? "with-breadcrumb" : ""} ${group.id === workspace.activeGroupId ? "active-group" : ""} ${group.id === dropTargetGroupId ? "drop-target" : ""}`}
       key={group.id}
       data-editor-group-id={group.id}
       onMouseDown={() => {
@@ -633,6 +758,8 @@ export function App() {
         </button>)}
       </div>
 
+      {renderBreadcrumb(groupActiveDocument)}
+
       <div className="group-editor-stack">
         {groupDocuments.map((document) => {
           const visible = document.id === group.activeDocumentId;
@@ -670,16 +797,39 @@ export function App() {
 
       <div className={`workbench ${sidebar ? "sidebar-open" : ""}`}>
         <nav className="activity-rail" aria-label="侧边栏">
-          <button className={sidebar === "files" ? "active" : ""} onClick={() => toggleSidebar("files")} title="最近文件" aria-pressed={sidebar === "files"}>▱</button>
+          <button className={sidebar === "files" ? "active" : ""} onClick={() => toggleSidebar("files")} title="文件" aria-pressed={sidebar === "files"}>▱</button>
           <button className={sidebar === "outline" ? "active" : ""} onClick={() => toggleSidebar("outline")} title="文档大纲" aria-pressed={sidebar === "outline"}>☷</button>
         </nav>
 
         <aside className="sidebar">
           {sidebar === "files" && <>
-            <div className="sidebar-heading"><span>最近文件</span><button onClick={() => void openFile()}>打开</button></div>
-            <div className="sidebar-list">
-              {recentFiles.length === 0 && <div className="empty-state">打开的文件会出现在这里</div>}
-              {recentFiles.map((path) => <button key={path} onClick={() => void openRecent(path)}><strong>{path.split(/[\\/]/).pop()}</strong><small>{shortPath(path)}</small></button>)}
+            <div className="sidebar-heading">
+              <span>文件</span>
+              <div className="sidebar-actions"><button onClick={() => void openFile()}>打开文件</button><button onClick={() => void openDirectory()}>打开目录</button></div>
+            </div>
+            <div className="file-sidebar-content">
+              {openedDirectory && <section className="directory-section">
+                <button
+                  className="directory-root"
+                  title={openedDirectory.path}
+                  onClick={() => void toggleDirectory(openedDirectory.path)}
+                >
+                  <span>{expandedDirectories.has(openedDirectory.path) ? "⌄" : "›"}</span>
+                  <strong>{openedDirectory.name}</strong>
+                </button>
+                {expandedDirectories.has(openedDirectory.path) && <div className="directory-tree">
+                  {(directoryEntries[openedDirectory.path]?.length ?? 0) === 0
+                    ? <div className="empty-state compact">目录为空</div>
+                    : renderDirectoryEntries(openedDirectory.path)}
+                </div>}
+              </section>}
+              <section className="recent-section">
+                <div className="sidebar-subheading">最近文件</div>
+                <div className="sidebar-list recent-list">
+                  {recentFiles.length === 0 && <div className="empty-state compact">打开的文件会出现在这里</div>}
+                  {recentFiles.map((path) => <button key={path} onClick={() => void openRecent(path)}><strong>{path.split(/[\\/]/).pop()}</strong><small>{shortPath(path)}</small></button>)}
+                </div>
+              </section>
             </div>
           </>}
           {sidebar === "outline" && <>

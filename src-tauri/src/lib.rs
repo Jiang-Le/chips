@@ -36,6 +36,21 @@ struct NativeTextFile {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct NativeDirectoryEntry {
+    path: String,
+    name: String,
+    is_directory: bool,
+}
+
+#[derive(Serialize)]
+struct NativeDirectoryListing {
+    path: String,
+    name: String,
+    entries: Vec<NativeDirectoryEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct WriteResult {
     path: String,
     modified_millis: u64,
@@ -169,6 +184,47 @@ fn read_text_file(
         encoding,
         line_ending,
         modified_millis: modified_millis(&file_path)?,
+    })
+}
+
+#[tauri::command]
+fn read_directory(path: String) -> Result<NativeDirectoryListing, String> {
+    let directory = PathBuf::from(&path);
+    if !directory.is_dir() {
+        return Err("所选路径不是目录".to_string());
+    }
+
+    let mut entries = fs::read_dir(&directory)
+        .map_err(|error| format!("读取目录失败: {error}"))?
+        .map(|result| {
+            let entry = result.map_err(|error| format!("读取目录项失败: {error}"))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| format!("读取目录项类型失败: {error}"))?;
+            Ok(NativeDirectoryEntry {
+                path: entry.path().to_string_lossy().into_owned(),
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_directory: file_type.is_dir(),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    entries.sort_by(|left, right| {
+        right
+            .is_directory
+            .cmp(&left.is_directory)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    let name = directory
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| path.clone());
+    Ok(NativeDirectoryListing {
+        path,
+        name,
+        entries,
     })
 }
 
@@ -493,7 +549,14 @@ pub fn run() {
                 Some("CmdOrCtrl+Shift+N"),
             )?;
             let open_file =
-                MenuItem::with_id(handle, "open_file", "打开…", true, Some("CmdOrCtrl+O"))?;
+                MenuItem::with_id(handle, "open_file", "打开文件…", true, Some("CmdOrCtrl+O"))?;
+            let open_directory = MenuItem::with_id(
+                handle,
+                "open_directory",
+                "打开目录…",
+                true,
+                Some("CmdOrCtrl+Shift+O"),
+            )?;
             let save_file =
                 MenuItem::with_id(handle, "save_file", "保存", true, Some("CmdOrCtrl+S"))?;
             let save_as = MenuItem::with_id(
@@ -508,7 +571,7 @@ pub fn run() {
             let file_menu = SubmenuBuilder::new(handle, "文件")
                 .items(&[&new_file, &new_window])
                 .separator()
-                .item(&open_file)
+                .items(&[&open_file, &open_directory])
                 .separator()
                 .items(&[&save_file, &save_as])
                 .separator()
@@ -532,7 +595,7 @@ pub fn run() {
                 .build()?;
 
             let recent_files =
-                MenuItem::with_id(handle, "sidebar_files", "最近文件", true, None::<&str>)?;
+                MenuItem::with_id(handle, "sidebar_files", "文件侧边栏", true, None::<&str>)?;
             let outline =
                 MenuItem::with_id(handle, "sidebar_outline", "文档大纲", true, None::<&str>)?;
             let recovery =
@@ -639,6 +702,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             read_text_file,
+            read_directory,
             write_text_file,
             watch_file,
             new_window,
@@ -674,5 +738,22 @@ mod tests {
         let (gbk, gbk_label) = decode_bytes(&encoded, Some("gb2312")).unwrap();
         assert_eq!(gbk, "中文内容");
         assert_eq!(gbk_label, "gb2312");
+    }
+
+    #[test]
+    fn lists_directories_and_reads_files_with_arbitrary_extensions() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::create_dir(temporary.path().join("folder")).unwrap();
+        let file_path = temporary.path().join("payload.unknown-format");
+        fs::write(&file_path, "arbitrary extension").unwrap();
+
+        let listing = read_directory(temporary.path().to_string_lossy().into_owned()).unwrap();
+        assert_eq!(listing.entries.len(), 2);
+        assert!(listing.entries[0].is_directory);
+        assert_eq!(listing.entries[0].name, "folder");
+        assert_eq!(listing.entries[1].name, "payload.unknown-format");
+
+        let file = read_text_file(file_path.to_string_lossy().into_owned(), None).unwrap();
+        assert_eq!(file.content, "arbitrary extension");
     }
 }
