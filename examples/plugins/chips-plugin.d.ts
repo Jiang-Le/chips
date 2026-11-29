@@ -6,6 +6,13 @@ declare module "@chips/plugin" {
     focus(): void;
   }
 
+  export interface MergeView {
+    a: EditorView;
+    b: EditorView;
+    dom: HTMLElement;
+    destroy(): void;
+  }
+
   export interface EditorDocument {
     id: string;
     name: string;
@@ -16,6 +23,7 @@ declare module "@chips/plugin" {
     language: "text" | "markdown" | "json" | "javascript" | "python";
     dirty: boolean;
     readOnly?: boolean;
+    pluginViewKey?: string;
     lastModified?: number;
   }
 
@@ -63,7 +71,7 @@ declare module "@chips/plugin" {
     moveDocument(documentId: string, sourceGroupId: string, targetGroupId: string): void;
     refreshEditorExtensions(): void;
     onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
-    openView(view: PluginView): void;
+    openView(view: PluginView): string;
     closeView(key?: string): void;
     notify(message: string): void;
   }
@@ -103,7 +111,9 @@ declare module "@chips/plugin" {
     };
     Facet: any;
     keymap: any;
-    MergeView: any;
+    MergeView: {
+      new(config: any): MergeView;
+    };
     StateEffect: any;
     StateField: any;
     syntaxTree: any;

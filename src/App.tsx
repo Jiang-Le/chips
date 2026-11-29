@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
-import type { EditorView } from "@codemirror/view";
+import { EditorView, lineNumbers } from "@codemirror/view";
 import { openSearchPanel } from "@codemirror/search";
 import { redo, undo } from "@codemirror/commands";
 import { EditorSurface } from "./editor/EditorSurface";
@@ -13,6 +13,7 @@ import {
   removeDocumentFromGroup,
   replaceDocumentInWorkspace,
   splitEditorGroup,
+  type EditorWorkspace,
   type GroupLayout,
   type SplitDirection,
 } from "./editor/groups";
@@ -164,6 +165,15 @@ function wordCount(text: string): number {
   return latin + cjk;
 }
 
+function removeDocumentFromAllGroups(workspace: EditorWorkspace, documentId: string): EditorWorkspace {
+  return workspace.groups.reduce((current, group) => {
+    const currentGroup = current.groups.find((candidate) => candidate.id === group.id);
+    return currentGroup?.documentIds.includes(documentId)
+      ? removeDocumentFromGroup(current, group.id, documentId)
+      : current;
+  }, workspace);
+}
+
 export function App() {
   const [documents, setDocuments] = useState<EditorDocument[]>([blankDocument()]);
   const [workspace, setWorkspace] = useState(() => createEditorWorkspace(documents[0].id));
@@ -193,7 +203,7 @@ export function App() {
   const [creatingPlugin, setCreatingPlugin] = useState(false);
   const [toast, setToast] = useState<string>();
   const [externalPath, setExternalPath] = useState<string>();
-  const [pluginView, setPluginView] = useState<PluginView>();
+  const [pluginViews, setPluginViews] = useState<Map<string, PluginView>>(() => new Map());
   const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
   const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
@@ -212,8 +222,8 @@ export function App() {
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
   const toastTimer = useRef<number | undefined>(undefined);
   const pluginReloadTimer = useRef<number | undefined>(undefined);
-  const pluginRevision = useRef(0);
   const pluginDocumentIds = useRef(new Map<string, string>());
+  const pluginViewDocumentIds = useRef(new Map<string, string>());
   const documentListeners = useRef(new Set<(documents: readonly EditorDocument[]) => void>());
   const documentsRef = useRef(documents);
   const workspaceRef = useRef(workspace);
@@ -225,7 +235,10 @@ export function App() {
   const activeGroup = getEditorGroup(workspace);
   const activeId = activeGroup.activeDocumentId ?? documents[0].id;
   const activeDocument = documents.find((document) => document.id === activeId) ?? documents[0];
-  const outline = useMemo(() => buildOutline(activeDocument.content, activeDocument.language), [activeDocument.content, activeDocument.language]);
+  const outline = useMemo(
+    () => activeDocument.pluginViewKey ? [] : buildOutline(activeDocument.content, activeDocument.language),
+    [activeDocument.content, activeDocument.language, activeDocument.pluginViewKey],
+  );
   const activePlugins = useMemo(() => [...staticPlugins, ...runtimePlugins.plugins], [runtimePlugins.plugins]);
   const commandEntries = useMemo<PluginCommandEntry[]>(() => activePlugins.flatMap((plugin) => (
     (plugin.commands ?? []).map((command) => ({
@@ -300,9 +313,10 @@ export function App() {
     const document = documentsRef.current.find((candidate) => candidate.id === documentId);
     if (!document) throw new Error(`找不到文档 ${documentId}`);
     return [
+      lineNumbers(),
       chipsTheme,
       languageExtension(document.language),
-      ...(options?.readOnly ? [EditorState.readOnly.of(true)] : []),
+      ...(options?.readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
     ];
   }, []);
 
@@ -353,14 +367,64 @@ export function App() {
     return () => documentListeners.current.delete(listener);
   }, []);
 
-  const openPluginView = useCallback((view: PluginView) => setPluginView(view), []);
+  const openPluginView = useCallback((view: PluginView) => {
+    setPluginViews((current) => new Map(current).set(view.key, view));
+    const existingId = pluginViewDocumentIds.current.get(view.key);
+    if (existingId && documentsRef.current.some((document) => document.id === existingId)) {
+      updateDocument(existingId, (current) => ({ ...current, name: view.title }));
+      const existingGroup = workspaceRef.current.groups.find((group) => group.documentIds.includes(existingId));
+      activateDocument(existingId, existingGroup?.id);
+      return existingId;
+    }
+
+    const document: EditorDocument = {
+      id: newId(),
+      name: view.title,
+      content: "",
+      encoding: "utf-8",
+      lineEnding: "LF",
+      language: "text",
+      dirty: false,
+      readOnly: true,
+      pluginViewKey: view.key,
+    };
+    pluginViewDocumentIds.current.set(view.key, document.id);
+    setDocuments((current) => [...current, document]);
+    activateDocument(document.id);
+    return document.id;
+  }, [activateDocument, updateDocument]);
+
   const closePluginView = useCallback((key?: string) => {
-    setPluginView((current) => !key || current?.key === key ? undefined : current);
+    const targetKey = key ?? documentsRef.current.find((document) => (
+      document.id === getEditorGroup(workspaceRef.current).activeDocumentId
+    ))?.pluginViewKey;
+    if (!targetKey) return;
+    const documentId = pluginViewDocumentIds.current.get(targetKey);
+    if (!documentId) return;
+
+    const remainingDocuments = documentsRef.current.filter((document) => document.id !== documentId);
+    const replacement = remainingDocuments.length === 0 ? blankDocument() : undefined;
+    setDocuments(replacement ? [replacement] : remainingDocuments);
+    setWorkspace((current) => {
+      let next = removeDocumentFromAllGroups(current, documentId);
+      const fallback = replacement ?? remainingDocuments[0];
+      if (fallback && !getEditorGroup(next).activeDocumentId) {
+        next = activateDocumentInGroup(next, next.activeGroupId, fallback.id);
+      }
+      return next;
+    });
+    pluginViewDocumentIds.current.delete(targetKey);
+    setPluginViews((current) => {
+      const next = new Map(current);
+      next.delete(targetKey);
+      return next;
+    });
+    void deleteRecoverySnapshot(documentId);
   }, []);
-  const handlePluginViewError = useCallback((error: unknown) => {
+  const handlePluginViewError = useCallback((viewKey: string, error: unknown) => {
     notify(`插件视图失败 · ${error instanceof Error ? error.message : String(error)}`);
-    setPluginView(undefined);
-  }, [notify]);
+    closePluginView(viewKey);
+  }, [closePluginView, notify]);
 
   const splitEditor = useCallback((direction: SplitDirection = "right", groupId?: string, documentId?: string) => {
     setWorkspace((current) => {
@@ -538,6 +602,7 @@ export function App() {
   const saveById = useCallback(async (id: string, saveAs = false, silent = false): Promise<boolean> => {
     const document = documentsRef.current.find((item) => item.id === id);
     if (!document) return false;
+    if (document.pluginViewKey) return true;
     try {
       const result = await saveDocumentFile(document, saveAs);
       ignoreFileEventsUntil.current.set(result.path, Date.now() + 1200);
@@ -571,6 +636,16 @@ export function App() {
     if (!lastView) {
       setWorkspace(nextWorkspace);
       return;
+    }
+
+    if (document.pluginViewKey) {
+      const pluginViewKey = document.pluginViewKey;
+      pluginViewDocumentIds.current.delete(pluginViewKey);
+      setPluginViews((current) => {
+        const next = new Map(current);
+        next.delete(pluginViewKey);
+        return next;
+      });
     }
 
     const remainingDocuments = documentsRef.current.filter((item) => item.id !== id);
@@ -704,13 +779,6 @@ export function App() {
       void unlistenPromise.then((unlisten) => unlisten());
     };
   }, [reloadPlugins]);
-
-  useEffect(() => {
-    if (pluginRevision.current !== 0 && pluginRevision.current !== runtimePlugins.revision) {
-      setPluginView(undefined);
-    }
-    pluginRevision.current = runtimePlugins.revision;
-  }, [runtimePlugins.revision]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -1005,23 +1073,28 @@ export function App() {
         {groupDocuments.map((document) => {
           const visible = document.id === group.activeDocumentId;
           const viewKey = `${group.id}:${document.id}`;
+          const pluginView = document.pluginViewKey ? pluginViews.get(document.pluginViewKey) : undefined;
           return <div className={`editor-slot ${visible ? "active" : ""}`} key={document.id}>
-            <EditorSurface
-              document={document}
-              active={visible}
-              preferences={preferences}
-              extraExtensions={activePlugins.flatMap((plugin) => plugin.editorExtensions?.(document) ?? [])}
-              extraExtensionsKey={`${runtimePlugins.revision}:${pluginExtensionRevision}:${document.language}:${document.readOnly ? 1 : 0}`}
-              onChange={(id, content) => updateDocument(id, (current) => ({ ...current, content, dirty: true }))}
-              onCursor={(info) => {
-                const current = workspaceRef.current;
-                const currentGroup = getEditorGroup(current);
-                if (currentGroup.id === group.id && currentGroup.activeDocumentId === document.id) setCursor(info);
-              }}
-              onFocus={(id) => activateDocument(id, group.id)}
-              onGotoRequest={() => setGotoOpen(true)}
-              onReady={(_, view) => view ? editorViews.current.set(viewKey, view) : editorViews.current.delete(viewKey)}
-            />
+            {document.pluginViewKey
+              ? pluginView
+                ? <PluginViewHost view={pluginView} context={pluginContext} onError={handlePluginViewError} />
+                : <div className="empty-state">插件视图不可用</div>
+              : <EditorSurface
+                document={document}
+                active={visible}
+                preferences={preferences}
+                extraExtensions={activePlugins.flatMap((plugin) => plugin.editorExtensions?.(document) ?? [])}
+                extraExtensionsKey={`${runtimePlugins.revision}:${pluginExtensionRevision}:${document.language}:${document.readOnly ? 1 : 0}`}
+                onChange={(id, content) => updateDocument(id, (current) => ({ ...current, content, dirty: true }))}
+                onCursor={(info) => {
+                  const current = workspaceRef.current;
+                  const currentGroup = getEditorGroup(current);
+                  if (currentGroup.id === group.id && currentGroup.activeDocumentId === document.id) setCursor(info);
+                }}
+                onFocus={(id) => activateDocument(id, group.id)}
+                onGotoRequest={() => setGotoOpen(true)}
+                onReady={(_, view) => view ? editorViews.current.set(viewKey, view) : editorViews.current.delete(viewKey)}
+              />}
           </div>;
         })}
       </div>
@@ -1088,13 +1161,17 @@ export function App() {
           </div>
 
           <footer className="statusbar">
-            <div><span>Ln {cursor.line}, Col {cursor.column}</span>{cursor.selections > 1 && <span>{cursor.selections} 个光标</span>}{cursor.selectedCharacters > 0 && <span>已选 {cursor.selectedCharacters}</span>}</div>
-            <div>
-              <span>{wordCount(activeDocument.content)} 字</span>
-              <select disabled={activeDocument.readOnly} value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
-              <select disabled={activeDocument.readOnly} value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
-              <select disabled={activeDocument.readOnly} value={activeDocument.language} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, language: event.target.value as LanguageId }))}><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="javascript">JavaScript / TypeScript</option><option value="python">Python</option></select>
-            </div>
+            {activeDocument.pluginViewKey
+              ? <><div /><div /></>
+              : <>
+                <div><span>Ln {cursor.line}, Col {cursor.column}</span>{cursor.selections > 1 && <span>{cursor.selections} 个光标</span>}{cursor.selectedCharacters > 0 && <span>已选 {cursor.selectedCharacters}</span>}</div>
+                <div>
+                  <span>{wordCount(activeDocument.content)} 字</span>
+                  <select disabled={activeDocument.readOnly} value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
+                  <select disabled={activeDocument.readOnly} value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
+                  <select disabled={activeDocument.readOnly} value={activeDocument.language} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, language: event.target.value as LanguageId }))}><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="javascript">JavaScript / TypeScript</option><option value="python">Python</option></select>
+                </div>
+              </>}
           </footer>
         </main>
       </div>
@@ -1163,12 +1240,6 @@ export function App() {
 
       {externalPath && <div className="notification-card"><div><strong>文件已在外部修改</strong><span>{shortPath(externalPath)}</span></div><button onClick={() => setExternalPath(undefined)}>保留当前版本</button><button className="primary" onClick={() => void reloadExternal()}>重新加载</button></div>}
 
-      {pluginView && <PluginViewHost
-        view={pluginView}
-        context={pluginContext}
-        onClose={() => closePluginView(pluginView.key)}
-        onError={handlePluginViewError}
-      />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

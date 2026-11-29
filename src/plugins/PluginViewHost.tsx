@@ -4,11 +4,10 @@ import type { PluginContext, PluginView } from "./sdk";
 interface PluginViewHostProps {
   view: PluginView;
   context: PluginContext;
-  onClose: () => void;
-  onError: (error: unknown) => void;
+  onError: (viewKey: string, error: unknown) => void;
 }
 
-export function PluginViewHost({ view, context, onClose, onError }: PluginViewHostProps) {
+export function PluginViewHost({ view, context, onError }: PluginViewHostProps) {
   const container = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -24,9 +23,9 @@ export function PluginViewHost({ view, context, onClose, onError }: PluginViewHo
           if (disposed) result();
           else cleanup = result;
         })
-        .catch(onError);
+        .catch((error) => onError(view.key, error));
     } catch (error) {
-      onError(error);
+      onError(view.key, error);
     }
 
     return () => {
@@ -36,19 +35,7 @@ export function PluginViewHost({ view, context, onClose, onError }: PluginViewHo
     };
   }, [context, onError, view]);
 
-  useEffect(() => {
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [onClose]);
-
-  return <div className="plugin-view-overlay" role="dialog" aria-label={view.title}>
-    <header>
-      <div><strong>{view.title}</strong>{view.subtitle && <span>{view.subtitle}</span>}</div>
-      <button type="button" onClick={onClose}>关闭</button>
-    </header>
+  return <div className="plugin-tab-view" role="tabpanel" aria-label={view.title} title={view.subtitle}>
     <div className="plugin-view-content" ref={container} />
   </div>;
 }

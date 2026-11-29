@@ -56,7 +56,7 @@ export interface PluginContext {
   moveDocument(documentId: string, sourceGroupId: string, targetGroupId: string): void;
   refreshEditorExtensions(): void;
   onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
-  openView(view: PluginView): void;
+  openView(view: PluginView): string;
   closeView(key?: string): void;
   notify(message: string): void;
 }

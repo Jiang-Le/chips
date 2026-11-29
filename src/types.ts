@@ -12,6 +12,7 @@ export interface EditorDocument {
   language: LanguageId;
   dirty: boolean;
   readOnly?: boolean;
+  pluginViewKey?: string;
   lastModified?: number;
 }
 

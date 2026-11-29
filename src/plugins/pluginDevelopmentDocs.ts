@@ -99,8 +99,8 @@ interface ChipsPlugin {
 - \`moveDocument(documentId, sourceGroupId, targetGroupId)\` 在编辑器组之间移动标签页。
 - \`refreshEditorExtensions()\` 在插件装饰状态改变后重新加载 CodeMirror 扩展。
 - \`onDocumentsChanged(listener)\` 监听打开文档及内容变化，并返回取消监听函数。
-- \`openView({ key, title, subtitle?, mount })\` 打开由插件完全挂载内容的自定义视图。
-- \`closeView(key?)\` 关闭当前自定义视图。
+- \`openView({ key, title, subtitle?, mount })\` 打开插件自定义标签页并返回文档 ID。
+- \`closeView(key?)\` 关闭指定或当前插件标签页。
 - \`notify(message)\` 显示应用内通知。
 
 ## 打开虚拟文档
@@ -116,9 +116,9 @@ run(context) {
 }
 \`\`\`
 
-## 自定义视图
+## 自定义标签页
 
-\`openView\` 只提供视图容器和生命周期。插件可以挂载原生 DOM、Canvas、CodeMirror 或其他前端组件，自行决定数据处理和视觉呈现。\`mount\` 返回的函数会在视图关闭时执行。
+\`openView\` 创建一个普通编辑器标签，标签可以关闭、拖拽或拆分到其他编辑器组。插件可以在标签内容中挂载原生 DOM、Canvas、CodeMirror 或其他前端组件，自行决定数据处理和视觉呈现。\`mount\` 返回的函数会在对应视图卸载时执行。
 
 \`\`\`ts
 run(context) {
@@ -137,100 +137,68 @@ run(context) {
 }
 \`\`\`
 
-## 自定义标签页比较插件
+## 单标签双视图比较插件
 
-以下插件自行读取两个源文档，计算差异，创建两个只读结果文档，将结果放入左右编辑器组，并用行装饰决定差异颜色。应用中的“与下一个标签页比较”由插件目录里的 \`document-compare/index.ts\` 实现，宿主没有专用的比较接口。
+以下插件在一个自定义标签中创建左右两个只读 CodeMirror 编辑视图。插件自行选择源文档、配置差异算法和定义颜色。应用中的“与下一个标签页比较”由插件目录里的 \`document-compare/index.ts\` 实现。
 
 \`\`\`ts
 import { codemirror, definePlugin } from "@chips/plugin";
 
-const coloredLines = new Map<string, Map<number, string>>();
-
-function lineAt(text: string, position: number): number {
-  return text.slice(0, position).split("\\n").length;
-}
-
-function markLines(
-  target: Map<number, string>,
-  text: string,
-  from: number,
-  to: number,
-  className: string,
-): void {
-  if (to <= from) return;
-  const first = lineAt(text, from);
-  const last = lineAt(text, to - 1);
-  for (let line = first; line <= last; line += 1) target.set(line, className);
-}
+const diffTheme = codemirror.EditorView.theme({
+  "&.cm-merge-a .cm-changedLine": { backgroundColor: "#5a252870" },
+  "&.cm-merge-b .cm-changedLine": { backgroundColor: "#304d2d70" },
+  "&.cm-merge-a .cm-changedText": { backgroundColor: "#a33d4670" },
+  "&.cm-merge-b .cm-changedText": { backgroundColor: "#517f4270" },
+});
 
 export default definePlugin({
   id: "example.compare-tabs",
   name: "自定义文档比较",
-  editorExtensions(document) {
-    if (!coloredLines.has(document.id)) return [];
-    return [
-      codemirror.EditorView.decorations.of((view) => {
-        const lines = coloredLines.get(document.id);
-        if (!lines) return codemirror.Decoration.none;
-        const ranges = [...lines]
-          .filter(([line]) => line <= view.state.doc.lines)
-          .map(([line, className]) => codemirror.Decoration.line({ class: className })
-            .range(view.state.doc.line(line).from));
-        return codemirror.Decoration.set(ranges, true);
-      }),
-      codemirror.EditorView.baseTheme({
-        ".cm-line.example-removed": { backgroundColor: "#6b2f3a80" },
-        ".cm-line.example-added": { backgroundColor: "#28563b80" },
-      }),
-    ];
-  },
   commands: [{
     id: "compare-next",
     label: "比较下一个标签页",
-    isEnabled(context) {
-      return context.getDocuments().length > 1;
-    },
     run(context) {
-      const documents = context.getDocuments();
+      const documents = context.getDocuments().filter((document) => !document.readOnly);
       const left = context.getActiveDocument();
       const index = documents.findIndex((document) => document.id === left.id);
       const right = documents[(index + 1) % documents.length];
-      const leftGroup = context.getActiveEditorGroup().id;
+      const key = "example.compare." + left.id + "." + right.id;
 
-      const leftResult = context.openDocument({
-        key: "example.compare.left." + left.id + "." + right.id,
-        name: left.name + " · 对比左侧",
-        content: left.content,
-        language: left.language,
-        readOnly: true,
+      context.openView({
+        key,
+        title: left.name + " ↔ " + right.name,
+        mount(container, viewContext) {
+          const comparison = new codemirror.MergeView({
+            a: {
+              doc: left.content,
+              extensions: [
+                ...viewContext.getDocumentExtensions(left.id, { readOnly: true }),
+                diffTheme,
+              ],
+            },
+            b: {
+              doc: right.content,
+              extensions: [
+                ...viewContext.getDocumentExtensions(right.id, { readOnly: true }),
+                diffTheme,
+              ],
+            },
+            parent: container,
+            highlightChanges: true,
+            gutter: true,
+            collapseUnchanged: { margin: 3, minSize: 4 },
+          });
+          comparison.dom.style.height = "100%";
+          comparison.dom.style.overflow = "auto";
+          return () => comparison.destroy();
+        },
       });
-      const rightResult = context.openDocument({
-        key: "example.compare.right." + left.id + "." + right.id,
-        name: right.name + " · 对比右侧",
-        content: right.content,
-        language: right.language,
-        readOnly: true,
-      });
-
-      const leftLines = new Map();
-      const rightLines = new Map();
-      codemirror.diff(left.content, right.content).forEach((change) => {
-        markLines(leftLines, left.content, change.fromA, change.toA, "example-removed");
-        markLines(rightLines, right.content, change.fromB, change.toB, "example-added");
-      });
-      coloredLines.set(leftResult, leftLines);
-      coloredLines.set(rightResult, rightLines);
-
-      const rightGroup = context.splitEditor(rightResult, "right", leftGroup);
-      context.moveDocument(rightResult, leftGroup, rightGroup);
-      context.showDocument(leftResult, leftGroup);
-      context.refreshEditorExtensions();
     },
   }],
 });
 \`\`\`
 
-需要实时比较时，可以在 \`activate(context)\` 中通过 \`onDocumentsChanged\` 监听源文档，重新计算结果并调用 \`updateDocument\` 和 \`refreshEditorExtensions\`。随应用提供的动态比较插件包含这段生命周期处理。
+随应用提供的动态比较插件还通过 \`onDocumentsChanged\` 同步源文档变化，并在源文档关闭时调用 \`closeView\` 关闭比较标签。
 
 ## CodeMirror 扩展
 
