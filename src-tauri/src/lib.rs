@@ -727,6 +727,53 @@ fn safe_snapshot_name(id: &str) -> String {
     format!("{}.json", if safe.is_empty() { "snapshot" } else { &safe })
 }
 
+fn workspace_session_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("无法获取应用数据目录: {error}"))?
+        .join("sessions");
+    fs::create_dir_all(&directory).map_err(|error| format!("无法创建会话目录: {error}"))?;
+    Ok(directory)
+}
+
+#[tauri::command]
+fn save_workspace_session(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    session: serde_json::Value,
+) -> Result<(), String> {
+    let target = workspace_session_dir(&app)?.join(safe_snapshot_name(window.label()));
+    let parent = target.parent().ok_or_else(|| "会话路径无效".to_string())?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("无法创建会话临时文件: {error}"))?;
+    serde_json::to_writer(&mut temporary, &session)
+        .map_err(|error| format!("无法序列化会话: {error}"))?;
+    temporary
+        .as_file_mut()
+        .sync_all()
+        .map_err(|error| format!("无法同步会话: {error}"))?;
+    temporary
+        .persist(&target)
+        .map_err(|error| format!("无法保存会话: {}", error.error))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn load_workspace_session(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+) -> Result<Option<serde_json::Value>, String> {
+    let path = workspace_session_dir(&app)?.join(safe_snapshot_name(window.label()));
+    if !path.exists() {
+        return Ok(None);
+    }
+    let file = fs::File::open(path).map_err(|error| format!("无法打开会话: {error}"))?;
+    serde_json::from_reader(file)
+        .map(Some)
+        .map_err(|error| format!("无法读取会话: {error}"))
+}
+
 #[tauri::command]
 fn save_recovery_snapshot(app: tauri::AppHandle, snapshot: RecoverySnapshot) -> Result<(), String> {
     let target = recovery_dir(&app)?.join(safe_snapshot_name(&snapshot.id));
@@ -959,6 +1006,8 @@ pub fn run() {
             write_text_file,
             watch_file,
             new_window,
+            save_workspace_session,
+            load_workspace_session,
             save_recovery_snapshot,
             list_recovery_snapshots,
             delete_recovery_snapshot,

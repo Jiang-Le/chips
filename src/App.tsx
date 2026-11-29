@@ -26,9 +26,11 @@ import {
   createWindow,
   deleteRecoverySnapshot,
   isTauri,
+  loadWorkspaceSession,
   listRecoverySnapshots,
   onAppMenu,
   onFileDragDrop,
+  onWindowCloseRequested,
   onRuntimePluginsChanged,
   onExternalFileChange,
   readDirectory,
@@ -36,6 +38,7 @@ import {
   revealPluginDirectory,
   saveDocumentFile,
   saveRecoverySnapshot,
+  saveWorkspaceSession,
   startWindowDrag,
   watchFile,
   watchRuntimePluginDirectory,
@@ -71,6 +74,7 @@ import type {
   RecoverySnapshot,
   TextEncoding,
 } from "./types";
+import { createWorkspaceSession, restoreWorkspaceSession } from "./session";
 
 const PREFS_KEY = "chips.preferences.v1";
 const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
@@ -223,6 +227,7 @@ export function App() {
   const [fileDropTargetGroupId, setFileDropTargetGroupId] = useState<string>();
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePluginResult>({ directory: "", plugins: [], errors: [], revision: 0 });
   const [pluginExtensionRevision, setPluginExtensionRevision] = useState(0);
+  const [sessionReady, setSessionReady] = useState(false);
   const editorViews = useRef(new Map<string, EditorView>());
   const pointerDrag = useRef<{
     groupId: string;
@@ -237,6 +242,8 @@ export function App() {
   const closingDocumentIds = useRef(new Set<string>());
   const toastTimer = useRef<number | undefined>(undefined);
   const pluginReloadTimer = useRef<number | undefined>(undefined);
+  const sessionSaveTimer = useRef<number | undefined>(undefined);
+  const sessionSaveErrorShown = useRef(false);
   const pluginDocumentIds = useRef(new Map<string, string>());
   const pluginViewDocumentIds = useRef(new Map<string, string>());
   const documentListeners = useRef(new Set<(documents: readonly EditorDocument[]) => void>());
@@ -270,6 +277,10 @@ export function App() {
     toastTimer.current = window.setTimeout(() => setToast(undefined), 2400);
   }, []);
 
+  const persistCurrentSession = useCallback(async () => {
+    await saveWorkspaceSession(createWorkspaceSession(documentsRef.current, workspaceRef.current));
+  }, []);
+
   const openCommandPalette = useCallback(() => {
     setCommandSearchRequest(0);
     setCommandMenu(true);
@@ -291,7 +302,14 @@ export function App() {
   }, []);
 
   const activateDocument = useCallback((id: string, groupId = workspaceRef.current.activeGroupId) => {
-    setWorkspace((current) => activateDocumentInGroup(current, groupId, id));
+    if (!documentsRef.current.some((document) => document.id === id)) return;
+    setWorkspace((current) => {
+      if (!documentsRef.current.some((document) => document.id === id)
+        || !current.groups.some((group) => group.id === groupId)) return current;
+      const next = activateDocumentInGroup(current, groupId, id);
+      workspaceRef.current = next;
+      return next;
+    });
   }, []);
 
   const createNewDocument = useCallback(() => {
@@ -419,13 +437,16 @@ export function App() {
 
     const remainingDocuments = documentsRef.current.filter((document) => document.id !== documentId);
     const replacement = remainingDocuments.length === 0 ? blankDocument() : undefined;
-    setDocuments(replacement ? [replacement] : remainingDocuments);
+    const nextDocuments = replacement ? [replacement] : remainingDocuments;
+    documentsRef.current = nextDocuments;
+    setDocuments(nextDocuments);
     setWorkspace((current) => {
       let next = removeDocumentFromAllGroups(current, documentId);
       const fallback = replacement ?? remainingDocuments[0];
       if (fallback && !getEditorGroup(next).activeDocumentId) {
         next = activateDocumentInGroup(next, next.activeGroupId, fallback.id);
       }
+      workspaceRef.current = next;
       return next;
     });
     pluginViewDocumentIds.current.delete(targetKey);
@@ -711,6 +732,7 @@ export function App() {
       const lastView = documentViewCount(workspaceRef.current, id) === 1;
       let nextWorkspace = removeDocumentFromGroup(workspaceRef.current, groupId, id);
       if (!lastView) {
+        workspaceRef.current = nextWorkspace;
         setWorkspace(nextWorkspace);
         return;
       }
@@ -728,11 +750,14 @@ export function App() {
       const remainingDocuments = documentsRef.current.filter((item) => item.id !== id);
       if (remainingDocuments.length === 0) {
         const replacement = blankDocument();
-        setDocuments([replacement]);
+        documentsRef.current = [replacement];
+        setDocuments(documentsRef.current);
         nextWorkspace = activateDocumentInGroup(nextWorkspace, nextWorkspace.activeGroupId, replacement.id);
       } else {
+        documentsRef.current = remainingDocuments;
         setDocuments(remainingDocuments);
       }
+      workspaceRef.current = nextWorkspace;
       setWorkspace(nextWorkspace);
       await deleteRecoverySnapshot(id);
     } finally {
@@ -837,15 +862,88 @@ export function App() {
   }, [documents, notify]);
 
   useEffect(() => {
-    void listRecoverySnapshots().then((items) => {
-      setRecovery(items);
+    let cancelled = false;
+    void Promise.all([loadWorkspaceSession(), listRecoverySnapshots()]).then(async ([session, snapshots]) => {
+      const restored = restoreWorkspaceSession(session);
+      const restoredDocuments = restored
+        ? await Promise.all(restored.documents.map(async (document) => {
+          if (!document.path || document.dirty) return document;
+          try {
+            const file = await readFileAtPath(document.path, document.encoding);
+            return {
+              ...document,
+              name: file.name,
+              content: file.content,
+              lineEnding: file.lineEnding,
+              lastModified: file.modifiedMillis,
+            };
+          } catch {
+            return document;
+          }
+        }))
+        : undefined;
+      if (cancelled) return;
+
+      if (restored && restoredDocuments) {
+        documentsRef.current = restoredDocuments;
+        workspaceRef.current = restored.workspace;
+        setDocuments(restoredDocuments);
+        setWorkspace(restored.workspace);
+        restoredDocuments.forEach((document) => {
+          if (document.path) void watchFile(document.path);
+        });
+      }
+      const openDocumentIds = new Set(restoredDocuments?.map((document) => document.id));
+      setRecovery(snapshots.filter((snapshot) => !openDocumentIds.has(snapshot.id)));
+      setSessionReady(true);
+    }).catch((error) => {
+      if (cancelled) return;
+      setSessionReady(true);
+      notify(`会话恢复失败 · ${error instanceof Error ? error.message : String(error)}`);
     });
+    return () => { cancelled = true; };
+  }, [notify]);
+
+  useEffect(() => {
     const unlistenPromise = onExternalFileChange((path) => {
       if ((ignoreFileEventsUntil.current.get(path) ?? 0) > Date.now()) return;
       if (documentsRef.current.some((document) => document.path === path)) setExternalPath(path);
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
   }, []);
+
+  useEffect(() => {
+    if (!sessionReady) return;
+    window.clearTimeout(sessionSaveTimer.current);
+    sessionSaveTimer.current = window.setTimeout(() => {
+      void persistCurrentSession().then(() => {
+        sessionSaveErrorShown.current = false;
+      }).catch((error) => {
+        if (sessionSaveErrorShown.current) return;
+        sessionSaveErrorShown.current = true;
+        notify(`会话保存失败 · ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }, 200);
+    return () => window.clearTimeout(sessionSaveTimer.current);
+  }, [documents, notify, persistCurrentSession, sessionReady, workspace]);
+
+  useEffect(() => {
+    const unlistenPromise = onWindowCloseRequested(async () => {
+      if (!sessionReady) {
+        notify("正在恢复上次会话，请稍后再关闭窗口");
+        return false;
+      }
+      window.clearTimeout(sessionSaveTimer.current);
+      try {
+        await persistCurrentSession();
+        return true;
+      } catch (error) {
+        notify(`无法保存当前会话，窗口保持打开 · ${error instanceof Error ? error.message : String(error)}`);
+        return false;
+      }
+    });
+    return () => { void unlistenPromise.then((unlisten) => unlisten()); };
+  }, [notify, persistCurrentSession, sessionReady]);
 
   useEffect(() => {
     const unlistenPromise = onFileDragDrop((event) => {
@@ -1121,19 +1219,9 @@ export function App() {
       }}
     >
       <div className="group-tabs" role="tablist" aria-label="编辑器标签页">
-        {groupDocuments.map((document) => <button
-          role="tab"
-          aria-selected={document.id === group.activeDocumentId}
-          className={document.id === group.activeDocumentId ? "active" : ""}
+        {groupDocuments.map((document) => <div
+          className={`group-tab ${document.id === group.activeDocumentId ? "active" : ""}`}
           key={document.id}
-          onClick={(event) => {
-            if (suppressTabClick.current) {
-              suppressTabClick.current = false;
-              event.preventDefault();
-              return;
-            }
-            activateDocument(document.id, group.id);
-          }}
           onContextMenu={(event) => showTabMenu(event, group.id, document.id)}
           onPointerDown={(event) => {
             if (event.button !== 0) return;
@@ -1147,15 +1235,32 @@ export function App() {
             };
           }}
         >
-          <span>{document.dirty && <i />} {document.name}</span>
-          <b
-            role="button"
+          <button
+            type="button"
+            role="tab"
+            aria-selected={document.id === group.activeDocumentId}
+            className="group-tab-select"
+            onClick={(event) => {
+              if (suppressTabClick.current) {
+                suppressTabClick.current = false;
+                event.preventDefault();
+                return;
+              }
+              activateDocument(document.id, group.id);
+            }}
+          >
+            <span>{document.dirty && <i />} {document.name}</span>
+          </button>
+          <button
+            type="button"
+            className="group-tab-close"
             aria-label={`关闭 ${document.name}`}
             onClick={(event) => { event.stopPropagation(); void closeDocument(group.id, document.id); }}
             onPointerDown={(event) => event.stopPropagation()}
             onMouseDown={(event) => event.stopPropagation()}
-          >×</b>
-        </button>)}
+          >×
+          </button>
+        </div>)}
       </div>
 
       {renderBreadcrumb(groupActiveDocument)}

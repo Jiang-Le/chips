@@ -74,15 +74,16 @@ button { color: inherit; }
 .editor-group.drop-target::after { content: ""; position: absolute; z-index: 5; inset: 0; background: #71819824; pointer-events: none; }
 .group-tabs { min-width: 0; display: flex; overflow-x: auto; background: #10141b; border-bottom: 1px solid #242b37; scrollbar-width: none; }
 .group-tabs::-webkit-scrollbar { display: none; }
-.group-tabs button { min-width: 120px; max-width: 210px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 9px 0 12px; border: 0; border-right: 1px solid #242b37; border-bottom: 2px solid transparent; background: #151a22; color: #737f91; font-size: 11px; cursor: grab; user-select: none; touch-action: none; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
-.group-tabs button:hover { background: #191f29; color: #aeb9ca; }
-.group-tabs button:active { cursor: grabbing; }
-.group-tabs button:focus-visible { position: relative; z-index: 1; outline: 1px solid #eab24f; outline-offset: -2px; }
-.group-tabs button.active { background: #11151d; border-bottom-color: #eab24e; color: #d6deea; }
-.group-tabs button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-tabs button i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #eab24e; }
-.group-tabs button b { flex: 0 0 auto; width: 17px; height: 17px; display: grid; place-items: center; border-radius: 4px; color: #5f6a7c; font-size: 15px; font-weight: 400; line-height: 1; cursor: pointer; }
-.group-tabs button b:hover { background: #29313e; color: #e7edf5; }
+.group-tab { min-width: 120px; max-width: 210px; display: flex; align-items: center; border-right: 1px solid #242b37; border-bottom: 2px solid transparent; background: #151a22; color: #737f91; user-select: none; touch-action: none; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+.group-tab:hover { background: #191f29; color: #aeb9ca; }
+.group-tab.active { background: #11151d; border-bottom-color: #eab24e; color: #d6deea; }
+.group-tab-select { min-width: 0; flex: 1; align-self: stretch; display: flex; align-items: center; padding: 0 4px 0 12px; border: 0; background: transparent; color: inherit; font-size: 11px; text-align: left; cursor: grab; }
+.group-tab-select:active { cursor: grabbing; }
+.group-tab-select:focus-visible, .group-tab-close:focus-visible { position: relative; z-index: 1; outline: 1px solid #eab24f; outline-offset: -2px; }
+.group-tab-select span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-tab-select i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: #eab24e; }
+.group-tab-close { flex: 0 0 auto; width: 17px; height: 17px; margin-right: 9px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #5f6a7c; font-size: 15px; font-weight: 400; line-height: 1; cursor: pointer; }
+.group-tab-close:hover { background: #29313e; color: #e7edf5; }
 .editor-breadcrumb { min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; padding: 0 10px; border-bottom: 1px solid #242b37; background: #11161e; color: #69768a; font-size: 10px; white-space: nowrap; }
 .breadcrumb-section { min-width: 0; display: flex; align-items: center; gap: 6px; }
 .breadcrumb-separator { flex: 0 0 auto; color: #465164; }

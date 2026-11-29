@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow, type DragDropEvent } from "@tauri-apps/api/window";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import type { WorkspaceSession } from "./session";
 import type {
   EditorDocument,
   NativeDirectoryListing,
@@ -86,6 +87,22 @@ export async function startWindowDrag(): Promise<void> {
 export async function onFileDragDrop(callback: (event: DragDropEvent) => void): Promise<UnlistenFn> {
   if (!isTauri) return () => undefined;
   return getCurrentWindow().onDragDropEvent((event) => callback(event.payload));
+}
+
+export async function loadWorkspaceSession(): Promise<WorkspaceSession | null> {
+  if (!isTauri) return null;
+  return invoke<WorkspaceSession | null>("load_workspace_session");
+}
+
+export async function saveWorkspaceSession(session: WorkspaceSession): Promise<void> {
+  if (isTauri) await invoke("save_workspace_session", { session });
+}
+
+export async function onWindowCloseRequested(callback: () => Promise<boolean>): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  return getCurrentWindow().onCloseRequested(async (event) => {
+    if (!await callback()) event.preventDefault();
+  });
 }
 
 export async function onAppMenu(callback: (command: string) => void): Promise<UnlistenFn> {

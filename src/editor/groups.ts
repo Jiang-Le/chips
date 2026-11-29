@@ -137,7 +137,7 @@ export function removeDocumentFromGroup(workspace: EditorWorkspace, groupId: str
 
   if (documentIds.length > 0) {
     const activeDocumentId = group.activeDocumentId === documentId
-      ? documentIds[Math.min(Math.max(closedIndex, 0), documentIds.length - 1)]
+      ? documentIds[Math.max(0, closedIndex - 1)]
       : group.activeDocumentId;
     return {
       ...workspace,
