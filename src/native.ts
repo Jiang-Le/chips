@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, type DragDropEvent } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   EditorDocument,
@@ -70,6 +70,11 @@ export async function createWindow(): Promise<void> {
 
 export async function startWindowDrag(): Promise<void> {
   if (isTauri) await getCurrentWindow().startDragging();
+}
+
+export async function onFileDragDrop(callback: (event: DragDropEvent) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  return getCurrentWindow().onDragDropEvent((event) => callback(event.payload));
 }
 
 export async function onAppMenu(callback: (command: string) => void): Promise<UnlistenFn> {

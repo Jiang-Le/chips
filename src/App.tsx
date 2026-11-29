@@ -28,6 +28,7 @@ import {
   isTauri,
   listRecoverySnapshots,
   onAppMenu,
+  onFileDragDrop,
   onRuntimePluginsChanged,
   onExternalFileChange,
   readDirectory,
@@ -207,6 +208,7 @@ export function App() {
   const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
   const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
+  const [fileDropActive, setFileDropActive] = useState(false);
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePluginResult>({ directory: "", plugins: [], errors: [], revision: 0 });
   const [pluginExtensionRevision, setPluginExtensionRevision] = useState(0);
   const editorViews = useRef(new Map<string, EditorView>());
@@ -525,6 +527,14 @@ export function App() {
     }
   }, [notify, openNative]);
 
+  const showDirectory = useCallback((listing: NativeDirectoryListing) => {
+    setOpenedDirectory(listing);
+    setDirectoryEntries({ [listing.path]: listing.entries });
+    setExpandedDirectories(new Set([listing.path]));
+    setLoadingDirectories(new Set());
+    setSidebar("files");
+  }, []);
+
   const submitNewPlugin = useCallback(async () => {
     if (creatingPlugin || !newPluginName.trim()) return;
     setCreatingPlugin(true);
@@ -546,18 +556,47 @@ export function App() {
     try {
       const listing = await chooseDirectory();
       if (listing) {
-        setOpenedDirectory(listing);
-        setDirectoryEntries({ [listing.path]: listing.entries });
-        setExpandedDirectories(new Set([listing.path]));
-        setLoadingDirectories(new Set());
-        setSidebar("files");
+        showDirectory(listing);
       } else if (!isTauri) {
         notify("目录对话框需要在 Tauri 桌面窗口中运行");
       }
     } catch (error) {
       notify(`打开目录失败 · ${String(error)}`);
     }
-  }, [notify]);
+  }, [notify, showDirectory]);
+
+  const openDroppedPaths = useCallback(async (paths: readonly string[]) => {
+    let openedFiles = 0;
+    let openedDirectory: NativeDirectoryListing | undefined;
+    const failures: string[] = [];
+
+    for (const path of paths) {
+      try {
+        openedDirectory = await readDirectory(path);
+        continue;
+      } catch {}
+
+      try {
+        await openNative(await readFileAtPath(path));
+        openedFiles += 1;
+      } catch (error) {
+        const name = path.split(/[\\/]/).pop() || path;
+        failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    if (openedDirectory) showDirectory(openedDirectory);
+    if (failures.length > 0) {
+      const openedCount = openedFiles + (openedDirectory ? 1 : 0);
+      notify(openedCount > 0
+        ? `已打开 ${openedCount} 项，${failures.length} 项失败`
+        : `拖放打开失败 · ${failures[0]}`);
+      return;
+    }
+
+    const openedCount = openedFiles + (openedDirectory ? 1 : 0);
+    if (openedCount > 0) notify(`已打开 ${openedCount} 项`);
+  }, [notify, openNative, showDirectory]);
 
   const toggleDirectory = useCallback(async (path: string) => {
     if (expandedDirectories.has(path)) {
@@ -766,6 +805,18 @@ export function App() {
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
   }, []);
+
+  useEffect(() => {
+    const unlistenPromise = onFileDragDrop((event) => {
+      if (event.type === "enter" || event.type === "over") {
+        setFileDropActive(true);
+        return;
+      }
+      setFileDropActive(false);
+      if (event.type === "drop") void openDroppedPaths(event.paths);
+    });
+    return () => { void unlistenPromise.then((unlisten) => unlisten()); };
+  }, [openDroppedPaths]);
 
   useEffect(() => {
     void reloadPlugins();
@@ -1181,6 +1232,11 @@ export function App() {
         style={{ left: tabDragPreview.x, top: tabDragPreview.y }}
         aria-hidden="true"
       >{tabDragPreview.name}</div>}
+
+      {fileDropActive && <div className="file-drop-overlay" aria-live="polite">
+        <strong>松开以打开</strong>
+        <span>支持文件和目录</span>
+      </div>}
 
       {tabMenu && <div
         className="tab-context-menu"
