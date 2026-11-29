@@ -1,4 +1,4 @@
-import { EditorView } from "@codemirror/view";
+import { Decoration, EditorView } from "@codemirror/view";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 
@@ -16,6 +16,15 @@ const highlight = HighlightStyle.define([
   { tag: [tags.emphasis], fontStyle: "italic" },
   { tag: [tags.strong], fontWeight: "700" },
 ]);
+
+const activeLineDecoration = Decoration.line({ class: "cm-activeLine" });
+const highlightCursorLine = EditorView.decorations.compute(["selection"], (state) => {
+  const lineStarts = new Set<number>();
+  for (const range of state.selection.ranges) {
+    if (range.empty) lineStarts.add(state.doc.lineAt(range.head).from);
+  }
+  return Decoration.set([...lineStarts].map((position) => activeLineDecoration.range(position)), true);
+});
 
 export const chipsTheme = [
   EditorView.theme({
@@ -38,5 +47,6 @@ export const chipsTheme = [
     ".cm-search input": { background: "#0f131a", border: "1px solid #394457", color: "#eef2f8", borderRadius: "6px", padding: "5px 8px" },
     ".cm-search button": { background: "#252e3c", border: "1px solid #394457", color: "#cbd5e4", borderRadius: "6px", padding: "4px 8px" },
   }, { dark: true }),
+  highlightCursorLine,
   syntaxHighlighting(highlight),
 ];
