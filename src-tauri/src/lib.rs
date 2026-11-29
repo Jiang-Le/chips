@@ -72,6 +72,8 @@ struct RecoverySnapshot {
     encoding: String,
     line_ending: String,
     language: String,
+    #[serde(default)]
+    language_source: Option<String>,
     saved_at: u64,
 }
 

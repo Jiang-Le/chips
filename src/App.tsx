@@ -16,7 +16,7 @@ import {
   type GroupLayout,
   type SplitDirection,
 } from "./editor/groups";
-import { buildOutline, languageExtension, languageFromName } from "./editor/languages";
+import { buildOutline, inferLanguageFromContent, languageExtension, languageFromName } from "./editor/languages";
 import { chipsTheme } from "./editor/theme";
 import {
   chooseAndReadFile,
@@ -78,6 +78,13 @@ import { createWorkspaceSession, restoreWorkspaceSession } from "./session";
 
 const PREFS_KEY = "chips.preferences.v1";
 const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
+const LANGUAGE_OPTIONS: Array<{ value: LanguageId; label: string }> = [
+  { value: "text", label: "纯文本" },
+  { value: "markdown", label: "Markdown" },
+  { value: "json", label: "JSON" },
+  { value: "javascript", label: "JavaScript / TypeScript" },
+  { value: "python", label: "Python" },
+];
 const RESERVED_COMMAND_SHORTCUTS = new Set([
   "Mod+N",
   "Mod+Shift+N",
@@ -108,6 +115,7 @@ function blankDocument(index = 1): EditorDocument {
     encoding: "utf-8",
     lineEnding: "LF",
     language: "text",
+    languageSource: "auto",
     dirty: false,
   };
 }
@@ -121,6 +129,7 @@ function fromNative(file: NativeTextFile): EditorDocument {
     encoding: file.encoding,
     lineEnding: file.lineEnding,
     language: languageFromName(file.name),
+    languageSource: "filename",
     dirty: false,
     lastModified: file.modifiedMillis,
   };
@@ -347,6 +356,7 @@ export function App() {
       encoding: "utf-8",
       lineEnding: "LF",
       language: pluginDocument.language ?? languageFromName(pluginDocument.name),
+      languageSource: "manual",
       dirty: false,
       readOnly: pluginDocument.readOnly,
     };
@@ -430,6 +440,7 @@ export function App() {
       encoding: "utf-8",
       lineEnding: "LF",
       language: "text",
+      languageSource: "manual",
       dirty: false,
       readOnly: true,
       pluginViewKey: view.key,
@@ -715,6 +726,7 @@ export function App() {
         path: result.path,
         name,
         language: languageFromName(name),
+        languageSource: "filename",
         dirty: false,
         lastModified: result.modifiedMillis,
       } : item));
@@ -837,7 +849,12 @@ export function App() {
   }, [externalPath, notify, updateDocument]);
 
   const restoreSnapshot = useCallback((snapshot: RecoverySnapshot) => {
-    const document: EditorDocument = { ...snapshot, id: newId(), dirty: true };
+    const document: EditorDocument = {
+      ...snapshot,
+      id: newId(),
+      languageSource: snapshot.languageSource ?? (snapshot.path ? "filename" : "auto"),
+      dirty: true,
+    };
     addDocumentAndActivate(document);
     void deleteRecoverySnapshot(snapshot.id);
     setRecovery((current) => current.filter((item) => item.id !== snapshot.id));
@@ -1287,7 +1304,18 @@ export function App() {
                 preferences={preferences}
                 extraExtensions={activePlugins.flatMap((plugin) => plugin.editorExtensions?.(document) ?? [])}
                 extraExtensionsKey={`${runtimePlugins.revision}:${pluginExtensionRevision}:${document.language}:${document.readOnly ? 1 : 0}`}
-                onChange={(id, content) => updateDocument(id, (current) => ({ ...current, content, dirty: true }))}
+                onChange={(id, content) => updateDocument(id, (current) => {
+                  const languageSource = current.languageSource ?? (current.path ? "filename" : "auto");
+                  return {
+                    ...current,
+                    content,
+                    language: !current.path && languageSource === "auto"
+                      ? inferLanguageFromContent(content)
+                      : current.language,
+                    languageSource,
+                    dirty: true,
+                  };
+                })}
                 onCursor={(info) => {
                   const current = workspaceRef.current;
                   const currentGroup = getEditorGroup(current);
@@ -1376,7 +1404,19 @@ export function App() {
                   <span>{wordCount(activeDocument.content)} 字</span>
                   <select disabled={activeDocument.readOnly} value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
                   <select disabled={activeDocument.readOnly} value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
-                  <select disabled={activeDocument.readOnly} value={activeDocument.language} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, language: event.target.value as LanguageId }))}><option value="text">纯文本</option><option value="markdown">Markdown</option><option value="json">JSON</option><option value="javascript">JavaScript / TypeScript</option><option value="python">Python</option></select>
+                  <select
+                    disabled={activeDocument.readOnly}
+                    value={activeDocument.language}
+                    onChange={(event) => updateDocument(activeDocument.id, (current) => ({
+                      ...current,
+                      language: event.target.value as LanguageId,
+                      languageSource: "manual",
+                    }))}
+                  >
+                    {LANGUAGE_OPTIONS.map((option) => <option value={option.value} key={option.value}>
+                      {option.label}{activeDocument.languageSource === "auto" && activeDocument.language === option.value ? " · 自动" : ""}
+                    </option>)}
+                  </select>
                 </div>
               </>}
           </footer>

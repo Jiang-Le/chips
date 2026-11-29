@@ -163,6 +163,7 @@ export async function saveRecoverySnapshot(document: EditorDocument): Promise<vo
     encoding: document.encoding,
     lineEnding: document.lineEnding,
     language: document.language,
+    languageSource: document.languageSource,
     savedAt: Date.now(),
   };
   await invoke("save_recovery_snapshot", { snapshot });

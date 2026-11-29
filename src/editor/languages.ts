@@ -4,6 +4,7 @@ import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import type { LanguageId, OutlineItem } from "../types";
+import { plainTextSyntaxHighlighting } from "./plainText";
 
 const extensionLanguage: Record<string, LanguageId> = {
   txt: "text",
@@ -27,6 +28,55 @@ export function languageFromName(name: string): LanguageId {
   return extensionLanguage[extension] ?? "text";
 }
 
+function matches(content: string, pattern: RegExp): number {
+  return content.match(pattern)?.length ?? 0;
+}
+
+export function inferLanguageFromContent(content: string): LanguageId {
+  const sample = content.slice(0, 50_000);
+  const trimmed = sample.trim();
+  if (!trimmed) return "text";
+
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}"))
+    || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      JSON.parse(trimmed);
+      return "json";
+    } catch {}
+  }
+
+  const scores: Record<Exclude<LanguageId, "text" | "json">, number> = {
+    markdown: 0,
+    javascript: 0,
+    python: 0,
+  };
+
+  if (/^#!.*\b(?:python|python3)\b/m.test(sample)) scores.python += 10;
+  scores.python += matches(sample, /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/gm) * 5;
+  scores.python += matches(sample, /^\s*class\s+[A-Za-z_]\w*(?:\([^)]*\))?\s*:/gm) * 5;
+  scores.python += matches(sample, /^\s*(?:from\s+[\w.]+\s+import|import\s+[\w.]+)/gm) * 3;
+  scores.python += matches(sample, /^\s*if\s+__name__\s*==\s*["']__main__["']\s*:/gm) * 6;
+  scores.python += matches(sample, /^\s*(?:print|len|range)\s*\(/gm) * 3;
+
+  if (/^#!.*\bnode\b/m.test(sample)) scores.javascript += 10;
+  scores.javascript += matches(sample, /^\s*(?:const|let|var)\s+[$A-Za-z_]\w*/gm) * 3;
+  scores.javascript += matches(sample, /^\s*(?:export\s+)?(?:async\s+)?function\s+[$A-Za-z_]\w*\s*\(/gm) * 5;
+  scores.javascript += matches(sample, /^\s*(?:import|export)\b.+(?:from\s+)?["'][^"']+["']/gm) * 4;
+  scores.javascript += matches(sample, /(?:=>|\bconsole\.(?:log|warn|error)\s*\()/g) * 4;
+  scores.javascript += matches(sample, /^\s*(?:interface|type|enum)\s+[$A-Za-z_]\w*/gm) * 5;
+
+  scores.markdown += matches(sample, /^#{1,6}\s+\S.+$/gm) * 4;
+  scores.markdown += matches(sample, /^```[\w-]*\s*$/gm) * 4;
+  scores.markdown += matches(sample, /^>\s+\S.+$/gm) * 2;
+  scores.markdown += matches(sample, /\[[^\]\n]+\]\([^\s)]+\)/g) * 3;
+  scores.markdown += matches(sample, /(?:\*\*|__)[^\n]+?(?:\*\*|__)/g) * 2;
+  if (matches(sample, /^\s*(?:[-*+] |\d+\. )\S.+$/gm) >= 2) scores.markdown += 3;
+
+  const ranked = Object.entries(scores)
+    .sort((left, right) => right[1] - left[1]) as Array<[Exclude<LanguageId, "text" | "json">, number]>;
+  return ranked[0][1] >= 3 && ranked[0][1] > ranked[1][1] ? ranked[0][0] : "text";
+}
+
 export function languageExtension(language: LanguageId): Extension {
   switch (language) {
     case "markdown":
@@ -38,7 +88,7 @@ export function languageExtension(language: LanguageId): Extension {
     case "python":
       return python();
     default:
-      return [];
+      return plainTextSyntaxHighlighting;
   }
 }
 

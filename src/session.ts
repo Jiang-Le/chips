@@ -4,7 +4,7 @@ import {
   type EditorWorkspace,
   type GroupLayout,
 } from "./editor/groups";
-import type { EditorDocument, LanguageId, LineEnding, TextEncoding } from "./types";
+import type { EditorDocument, LanguageId, LanguageSource, LineEnding, TextEncoding } from "./types";
 
 export interface WorkspaceSession {
   version: 1;
@@ -15,6 +15,7 @@ export interface WorkspaceSession {
 const encodings = new Set<TextEncoding>(["utf-8", "gb2312", "latin1"]);
 const lineEndings = new Set<LineEnding>(["LF", "CRLF"]);
 const languages = new Set<LanguageId>(["text", "markdown", "json", "javascript", "python"]);
+const languageSources = new Set<LanguageSource>(["auto", "filename", "manual"]);
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined;
@@ -39,6 +40,9 @@ function parseDocument(value: unknown): EditorDocument | undefined {
     encoding: item.encoding as TextEncoding,
     lineEnding: item.lineEnding as LineEnding,
     language: item.language as LanguageId,
+    ...(languageSources.has(item.languageSource as LanguageSource)
+      ? { languageSource: item.languageSource as LanguageSource }
+      : {}),
     dirty: item.dirty,
     ...(typeof item.path === "string" ? { path: item.path } : {}),
     ...(typeof item.readOnly === "boolean" ? { readOnly: item.readOnly } : {}),
