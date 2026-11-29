@@ -11,7 +11,6 @@ import {
   getEditorGroup,
   moveDocumentToGroup,
   removeDocumentFromGroup,
-  replaceDocumentInWorkspace,
   splitEditorGroup,
   type EditorWorkspace,
   type GroupLayout,
@@ -175,6 +174,13 @@ function removeDocumentFromAllGroups(workspace: EditorWorkspace, documentId: str
   }, workspace);
 }
 
+function editorGroupAtPoint(x: number, y: number): string | undefined {
+  return document
+    .elementFromPoint(x, y)
+    ?.closest<HTMLElement>("[data-editor-group-id]")
+    ?.dataset.editorGroupId;
+}
+
 export function App() {
   const [documents, setDocuments] = useState<EditorDocument[]>([blankDocument()]);
   const [workspace, setWorkspace] = useState(() => createEditorWorkspace(documents[0].id));
@@ -208,7 +214,7 @@ export function App() {
   const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
   const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
-  const [fileDropActive, setFileDropActive] = useState(false);
+  const [fileDropTargetGroupId, setFileDropTargetGroupId] = useState<string>();
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePluginResult>({ directory: "", plugins: [], errors: [], revision: 0 });
   const [pluginExtensionRevision, setPluginExtensionRevision] = useState(0);
   const editorViews = useRef(new Map<string, EditorView>());
@@ -494,10 +500,18 @@ export function App() {
     }
   }, [notify]);
 
-  const openNative = useCallback(async (file: NativeTextFile) => {
+  const openNative = useCallback(async (file: NativeTextFile, targetGroupId?: string) => {
+    const activateInTargetGroup = (documentId: string) => {
+      setWorkspace((current) => {
+        const groupId = targetGroupId && current.groups.some((group) => group.id === targetGroupId)
+          ? targetGroupId
+          : current.activeGroupId;
+        return activateDocumentInGroup(current, groupId, documentId);
+      });
+    };
     const existing = documentsRef.current.find((document) => document.path === file.path);
     if (existing) {
-      activateDocument(existing.id);
+      activateInTargetGroup(existing.id);
       return;
     }
     const document = fromNative(file);
@@ -508,14 +522,24 @@ export function App() {
       && !currentDocuments[0].dirty;
     if (pristineBlank) {
       const blankId = currentDocuments[0].id;
-      setDocuments([document]);
-      setWorkspace((current) => replaceDocumentInWorkspace(current, blankId, document.id));
+      const blankViewCount = documentViewCount(workspaceRef.current, blankId);
+      setDocuments(blankViewCount === 1 ? [document] : [...currentDocuments, document]);
+      setWorkspace((current) => {
+        const groupId = targetGroupId && current.groups.some((group) => group.id === targetGroupId)
+          ? targetGroupId
+          : current.activeGroupId;
+        return removeDocumentFromGroup(
+          activateDocumentInGroup(current, groupId, document.id),
+          groupId,
+          blankId,
+        );
+      });
     } else {
       setDocuments((current) => [...current, document]);
-      activateDocument(document.id);
+      activateInTargetGroup(document.id);
     }
     await watchFile(file.path);
-  }, [activateDocument]);
+  }, []);
 
   const openFile = useCallback(async () => {
     try {
@@ -565,7 +589,7 @@ export function App() {
     }
   }, [notify, showDirectory]);
 
-  const openDroppedPaths = useCallback(async (paths: readonly string[]) => {
+  const openDroppedPaths = useCallback(async (paths: readonly string[], targetGroupId?: string) => {
     let openedFiles = 0;
     let openedDirectory: NativeDirectoryListing | undefined;
     const failures: string[] = [];
@@ -577,7 +601,7 @@ export function App() {
       } catch {}
 
       try {
-        await openNative(await readFileAtPath(path));
+        await openNative(await readFileAtPath(path), targetGroupId);
         openedFiles += 1;
       } catch (error) {
         const name = path.split(/[\\/]/).pop() || path;
@@ -809,11 +833,15 @@ export function App() {
   useEffect(() => {
     const unlistenPromise = onFileDragDrop((event) => {
       if (event.type === "enter" || event.type === "over") {
-        setFileDropActive(true);
+        const position = event.position.toLogical(window.devicePixelRatio || 1);
+        setFileDropTargetGroupId(editorGroupAtPoint(position.x, position.y));
         return;
       }
-      setFileDropActive(false);
-      if (event.type === "drop") void openDroppedPaths(event.paths);
+      setFileDropTargetGroupId(undefined);
+      if (event.type === "drop") {
+        const position = event.position.toLogical(window.devicePixelRatio || 1);
+        void openDroppedPaths(event.paths, editorGroupAtPoint(position.x, position.y));
+      }
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
   }, [openDroppedPaths]);
@@ -881,11 +909,6 @@ export function App() {
   }, [tabMenu]);
 
   useEffect(() => {
-    const groupAtPoint = (x: number, y: number) => document
-      .elementFromPoint(x, y)
-      ?.closest<HTMLElement>("[data-editor-group-id]")
-      ?.dataset.editorGroupId;
-
     const clearDrag = () => {
       pointerDrag.current = undefined;
       setTabDragPreview(undefined);
@@ -900,14 +923,14 @@ export function App() {
       drag.dragging = true;
       suppressTabClick.current = true;
       setTabDragPreview({ name: drag.name, x: event.clientX + 14, y: event.clientY + 14 });
-      setDropTargetGroupId(groupAtPoint(event.clientX, event.clientY));
+      setDropTargetGroupId(editorGroupAtPoint(event.clientX, event.clientY));
       event.preventDefault();
     };
 
     const onPointerUp = (event: PointerEvent) => {
       const drag = pointerDrag.current;
       if (!drag) return;
-      const targetGroupId = drag.dragging ? groupAtPoint(event.clientX, event.clientY) : undefined;
+      const targetGroupId = drag.dragging ? editorGroupAtPoint(event.clientX, event.clientY) : undefined;
       if (targetGroupId) {
         setWorkspace((current) => moveDocumentToGroup(current, drag.groupId, targetGroupId, drag.documentId));
       }
@@ -1149,6 +1172,11 @@ export function App() {
           </div>;
         })}
       </div>
+
+      {fileDropTargetGroupId === group.id && <div className="file-drop-overlay" aria-live="polite">
+        <strong>松开以在此编辑器组打开</strong>
+        <span>支持文件和目录</span>
+      </div>}
     </section>;
   };
 
@@ -1232,11 +1260,6 @@ export function App() {
         style={{ left: tabDragPreview.x, top: tabDragPreview.y }}
         aria-hidden="true"
       >{tabDragPreview.name}</div>}
-
-      {fileDropActive && <div className="file-drop-overlay" aria-live="polite">
-        <strong>松开以打开</strong>
-        <span>支持文件和目录</span>
-      </div>}
 
       {tabMenu && <div
         className="tab-context-menu"
