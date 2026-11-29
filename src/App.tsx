@@ -21,6 +21,7 @@ import { chipsTheme } from "./editor/theme";
 import {
   chooseAndReadFile,
   chooseDirectory,
+  confirmDiscardUnsavedChanges,
   createRuntimePlugin,
   createWindow,
   deleteRecoverySnapshot,
@@ -233,6 +234,7 @@ export function App() {
   } | undefined>(undefined);
   const suppressTabClick = useRef(false);
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
+  const closingDocumentIds = useRef(new Set<string>());
   const toastTimer = useRef<number | undefined>(undefined);
   const pluginReloadTimer = useRef<number | undefined>(undefined);
   const pluginDocumentIds = useRef(new Map<string, string>());
@@ -695,37 +697,47 @@ export function App() {
   }, [notify]);
 
   const closeDocument = useCallback(async (groupId: string, id: string) => {
-    const document = documentsRef.current.find((item) => item.id === id);
-    if (!document) return;
-    const lastView = documentViewCount(workspaceRef.current, id) === 1;
-    if (lastView && document.dirty && !window.confirm(`“${document.name}”有未保存的更改。确定关闭吗？`)) return;
+    if (closingDocumentIds.current.has(id)) return;
+    closingDocumentIds.current.add(id);
+    try {
+      let document = documentsRef.current.find((item) => item.id === id);
+      if (!document || !workspaceRef.current.groups.some((group) => group.id === groupId && group.documentIds.includes(id))) return;
 
-    let nextWorkspace = removeDocumentFromGroup(workspaceRef.current, groupId, id);
-    if (!lastView) {
+      const requiresConfirmation = documentViewCount(workspaceRef.current, id) === 1 && document.dirty;
+      if (requiresConfirmation && !await confirmDiscardUnsavedChanges(document.name)) return;
+
+      document = documentsRef.current.find((item) => item.id === id);
+      if (!document || !workspaceRef.current.groups.some((group) => group.id === groupId && group.documentIds.includes(id))) return;
+      const lastView = documentViewCount(workspaceRef.current, id) === 1;
+      let nextWorkspace = removeDocumentFromGroup(workspaceRef.current, groupId, id);
+      if (!lastView) {
+        setWorkspace(nextWorkspace);
+        return;
+      }
+
+      if (document.pluginViewKey) {
+        const pluginViewKey = document.pluginViewKey;
+        pluginViewDocumentIds.current.delete(pluginViewKey);
+        setPluginViews((current) => {
+          const next = new Map(current);
+          next.delete(pluginViewKey);
+          return next;
+        });
+      }
+
+      const remainingDocuments = documentsRef.current.filter((item) => item.id !== id);
+      if (remainingDocuments.length === 0) {
+        const replacement = blankDocument();
+        setDocuments([replacement]);
+        nextWorkspace = activateDocumentInGroup(nextWorkspace, nextWorkspace.activeGroupId, replacement.id);
+      } else {
+        setDocuments(remainingDocuments);
+      }
       setWorkspace(nextWorkspace);
-      return;
+      await deleteRecoverySnapshot(id);
+    } finally {
+      closingDocumentIds.current.delete(id);
     }
-
-    if (document.pluginViewKey) {
-      const pluginViewKey = document.pluginViewKey;
-      pluginViewDocumentIds.current.delete(pluginViewKey);
-      setPluginViews((current) => {
-        const next = new Map(current);
-        next.delete(pluginViewKey);
-        return next;
-      });
-    }
-
-    const remainingDocuments = documentsRef.current.filter((item) => item.id !== id);
-    if (remainingDocuments.length === 0) {
-      const replacement = blankDocument();
-      setDocuments([replacement]);
-      nextWorkspace = activateDocumentInGroup(nextWorkspace, nextWorkspace.activeGroupId, replacement.id);
-    } else {
-      setDocuments(remainingDocuments);
-    }
-    setWorkspace(nextWorkspace);
-    await deleteRecoverySnapshot(id);
   }, []);
 
   const runCommand = useCallback((command: EditorCommand) => {

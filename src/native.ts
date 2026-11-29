@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow, type DragDropEvent } from "@tauri-apps/api/window";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import type {
   EditorDocument,
   NativeDirectoryListing,
@@ -28,6 +28,17 @@ export async function chooseDirectory(): Promise<NativeDirectoryListing | null> 
   const selected = await open({ multiple: false, directory: true });
   if (!selected) return null;
   return readDirectory(selected);
+}
+
+export async function confirmDiscardUnsavedChanges(name: string): Promise<boolean> {
+  const message = `“${name}”有未保存的更改。确定关闭吗？`;
+  if (!isTauri) return window.confirm(message);
+  return confirm(message, {
+    title: "未保存的更改",
+    kind: "warning",
+    okLabel: "关闭",
+    cancelLabel: "取消",
+  });
 }
 
 export async function readDirectory(path: string): Promise<NativeDirectoryListing> {
