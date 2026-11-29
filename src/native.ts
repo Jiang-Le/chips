@@ -98,10 +98,16 @@ export async function saveWorkspaceSession(session: WorkspaceSession): Promise<v
   if (isTauri) await invoke("save_workspace_session", { session });
 }
 
-export async function onWindowCloseRequested(callback: () => Promise<boolean>): Promise<UnlistenFn> {
+export async function onWindowCloseRequested(callback: () => Promise<void>): Promise<UnlistenFn> {
   if (!isTauri) return () => undefined;
-  return getCurrentWindow().onCloseRequested(async (event) => {
-    if (!await callback()) event.preventDefault();
+  const window = getCurrentWindow();
+  return window.onCloseRequested(async (event) => {
+    event.preventDefault();
+    try {
+      await callback();
+    } finally {
+      await window.destroy();
+    }
   });
 }
 

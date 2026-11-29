@@ -312,11 +312,25 @@ export function App() {
     });
   }, []);
 
+  const addDocumentAndActivate = useCallback((document: EditorDocument, groupId = workspaceRef.current.activeGroupId) => {
+    const nextDocuments = documentsRef.current.some((candidate) => candidate.id === document.id)
+      ? documentsRef.current
+      : [...documentsRef.current, document];
+    documentsRef.current = nextDocuments;
+    setDocuments(nextDocuments);
+
+    const targetGroupId = workspaceRef.current.groups.some((group) => group.id === groupId)
+      ? groupId
+      : workspaceRef.current.activeGroupId;
+    const nextWorkspace = activateDocumentInGroup(workspaceRef.current, targetGroupId, document.id);
+    workspaceRef.current = nextWorkspace;
+    setWorkspace(nextWorkspace);
+  }, []);
+
   const createNewDocument = useCallback(() => {
     const document = blankDocument(documentsRef.current.length + 1);
-    setDocuments((current) => [...current, document]);
-    activateDocument(document.id);
-  }, [activateDocument]);
+    addDocumentAndActivate(document);
+  }, [addDocumentAndActivate]);
 
   const openPluginDocument = useCallback((pluginDocument: PluginDocument) => {
     const existingId = pluginDocumentIds.current.get(pluginDocument.key);
@@ -337,10 +351,9 @@ export function App() {
       readOnly: pluginDocument.readOnly,
     };
     pluginDocumentIds.current.set(pluginDocument.key, document.id);
-    setDocuments((current) => [...current, document]);
-    activateDocument(document.id);
+    addDocumentAndActivate(document);
     return document.id;
-  }, [activateDocument]);
+  }, [activateDocument, addDocumentAndActivate]);
 
   const getPluginDocumentExtensions = useCallback((documentId: string, options?: PluginEditorOptions): Extension[] => {
     const document = documentsRef.current.find((candidate) => candidate.id === documentId);
@@ -422,10 +435,9 @@ export function App() {
       pluginViewKey: view.key,
     };
     pluginViewDocumentIds.current.set(view.key, document.id);
-    setDocuments((current) => [...current, document]);
-    activateDocument(document.id);
+    addDocumentAndActivate(document);
     return document.id;
-  }, [activateDocument, updateDocument]);
+  }, [activateDocument, addDocumentAndActivate, updateDocument]);
 
   const closePluginView = useCallback((key?: string) => {
     const targetKey = key ?? documentsRef.current.find((document) => (
@@ -826,11 +838,10 @@ export function App() {
 
   const restoreSnapshot = useCallback((snapshot: RecoverySnapshot) => {
     const document: EditorDocument = { ...snapshot, id: newId(), dirty: true };
-    setDocuments((current) => [...current, document]);
-    activateDocument(document.id);
+    addDocumentAndActivate(document);
     void deleteRecoverySnapshot(snapshot.id);
     setRecovery((current) => current.filter((item) => item.id !== snapshot.id));
-  }, [activateDocument]);
+  }, [addDocumentAndActivate]);
 
   const goto = useCallback((lineValue: string | number) => {
     const currentGroup = getEditorGroup(workspaceRef.current);
@@ -929,21 +940,16 @@ export function App() {
 
   useEffect(() => {
     const unlistenPromise = onWindowCloseRequested(async () => {
-      if (!sessionReady) {
-        notify("正在恢复上次会话，请稍后再关闭窗口");
-        return false;
-      }
+      if (!sessionReady) return;
       window.clearTimeout(sessionSaveTimer.current);
       try {
         await persistCurrentSession();
-        return true;
       } catch (error) {
-        notify(`无法保存当前会话，窗口保持打开 · ${error instanceof Error ? error.message : String(error)}`);
-        return false;
+        console.error("Failed to save workspace session before closing", error);
       }
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
-  }, [notify, persistCurrentSession, sessionReady]);
+  }, [persistCurrentSession, sessionReady]);
 
   useEffect(() => {
     const unlistenPromise = onFileDragDrop((event) => {
