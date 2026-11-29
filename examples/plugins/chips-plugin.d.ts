@@ -2,7 +2,10 @@ declare module "@chips/plugin" {
   export type Extension = unknown;
   export interface EditorView {
     state: any;
+    dom: HTMLElement;
+    scrollDOM: HTMLElement;
     dispatch(...specs: any[]): void;
+    destroy(): void;
     focus(): void;
   }
 
@@ -97,6 +100,7 @@ declare module "@chips/plugin" {
     Decoration: {
       readonly none: any;
       line(spec: { class: string }): { range(from: number): any };
+      mark(spec: { class: string }): { range(from: number, to: number): any };
       set(ranges: readonly any[], sort?: boolean): any;
     };
     EditorSelection: any;
@@ -104,6 +108,7 @@ declare module "@chips/plugin" {
     EditorView: {
       new(options?: any): EditorView;
       decorations: {
+        from(field: any): Extension;
         of(source: (view: EditorView) => any): Extension;
       };
       baseTheme(spec: Record<string, any>): Extension;

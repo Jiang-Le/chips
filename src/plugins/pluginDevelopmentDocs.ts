@@ -139,16 +139,24 @@ run(context) {
 
 ## 单标签双视图比较插件
 
-以下插件在一个自定义标签中创建左右两个只读 CodeMirror 编辑视图。插件自行选择源文档、配置差异算法和定义颜色。应用中的“与下一个标签页比较”由插件目录里的 \`document-compare/index.ts\` 实现。
+CodeMirror 的 \`MergeView\` 会自行计算差异并注入行装饰。需要完全控制算法和颜色时，可以在 \`openView\` 容器中创建两个 \`EditorView\`，由插件计算范围并通过 \`Decoration\` 展示结果。应用中的“与下一个标签页比较”采用这种实现。
 
 \`\`\`ts
 import { codemirror, definePlugin } from "@chips/plugin";
 
+const setDecorations = codemirror.StateEffect.define();
+const decorationField = codemirror.StateField.define({
+  create: () => codemirror.Decoration.none,
+  update(value, transaction) {
+    const effect = transaction.effects.find((item) => item.is(setDecorations));
+    return effect ? effect.value : value.map(transaction.changes);
+  },
+  provide: (field) => codemirror.EditorView.decorations.from(field),
+});
+
 const diffTheme = codemirror.EditorView.theme({
-  "&.cm-merge-a .cm-changedLine": { backgroundColor: "#5a252870" },
-  "&.cm-merge-b .cm-changedLine": { backgroundColor: "#304d2d70" },
-  "&.cm-merge-a .cm-changedText": { backgroundColor: "#a33d4670" },
-  "&.cm-merge-b .cm-changedText": { backgroundColor: "#517f4270" },
+  ".example-removed-text": { backgroundColor: "#a33d4670" },
+  ".example-added-text": { backgroundColor: "#517f4270" },
 });
 
 export default definePlugin({
@@ -168,29 +176,48 @@ export default definePlugin({
         key,
         title: left.name + " ↔ " + right.name,
         mount(container, viewContext) {
-          const comparison = new codemirror.MergeView({
-            a: {
-              doc: left.content,
-              extensions: [
-                ...viewContext.getDocumentExtensions(left.id, { readOnly: true }),
-                diffTheme,
-              ],
-            },
-            b: {
-              doc: right.content,
-              extensions: [
-                ...viewContext.getDocumentExtensions(right.id, { readOnly: true }),
-                diffTheme,
-              ],
-            },
-            parent: container,
-            highlightChanges: true,
-            gutter: true,
-            collapseUnchanged: { margin: 3, minSize: 4 },
+          const leftHost = container.appendChild(document.createElement("div"));
+          const rightHost = container.appendChild(document.createElement("div"));
+          container.style.display = "grid";
+          container.style.gridTemplateColumns = "1fr 1fr";
+
+          const leftEditor = new codemirror.EditorView({
+            doc: left.content,
+            parent: leftHost,
+            extensions: [
+              ...viewContext.getDocumentExtensions(left.id, { readOnly: true }),
+              decorationField,
+              diffTheme,
+            ],
           });
-          comparison.dom.style.height = "100%";
-          comparison.dom.style.overflow = "auto";
-          return () => comparison.destroy();
+          const rightEditor = new codemirror.EditorView({
+            doc: right.content,
+            parent: rightHost,
+            extensions: [
+              ...viewContext.getDocumentExtensions(right.id, { readOnly: true }),
+              decorationField,
+              diffTheme,
+            ],
+          });
+
+          const changes = codemirror.diff(left.content, right.content);
+          const leftRanges = changes
+            .filter((change) => change.toA > change.fromA)
+            .map((change) => codemirror.Decoration.mark({ class: "example-removed-text" })
+              .range(change.fromA, change.toA));
+          const rightRanges = changes
+            .filter((change) => change.toB > change.fromB)
+            .map((change) => codemirror.Decoration.mark({ class: "example-added-text" })
+              .range(change.fromB, change.toB));
+          leftEditor.dispatch({ effects: setDecorations.of(
+            codemirror.Decoration.set(leftRanges, true)) });
+          rightEditor.dispatch({ effects: setDecorations.of(
+            codemirror.Decoration.set(rightRanges, true)) });
+
+          return () => {
+            leftEditor.destroy();
+            rightEditor.destroy();
+          };
         },
       });
     },
@@ -198,7 +225,7 @@ export default definePlugin({
 });
 \`\`\`
 
-随应用提供的动态比较插件还通过 \`onDocumentsChanged\` 同步源文档变化，并在源文档关闭时调用 \`closeView\` 关闭比较标签。
+完整的 \`document-compare/index.ts\` 还计算差异行装饰、同步两侧滚动、通过 \`onDocumentsChanged\` 刷新源文档，并在源文档关闭时调用 \`closeView\`。
 
 ## CodeMirror 扩展
 
