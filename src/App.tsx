@@ -181,6 +181,11 @@ function editorGroupAtPoint(x: number, y: number): string | undefined {
     ?.dataset.editorGroupId;
 }
 
+function fileDropClientPoint(position: { x: number; y: number }): { x: number; y: number } {
+  const scale = /Windows/i.test(navigator.userAgent) ? window.devicePixelRatio || 1 : 1;
+  return { x: position.x / scale, y: position.y / scale };
+}
+
 export function App() {
   const [documents, setDocuments] = useState<EditorDocument[]>([blankDocument()]);
   const [workspace, setWorkspace] = useState(() => createEditorWorkspace(documents[0].id));
@@ -833,13 +838,13 @@ export function App() {
   useEffect(() => {
     const unlistenPromise = onFileDragDrop((event) => {
       if (event.type === "enter" || event.type === "over") {
-        const position = event.position.toLogical(window.devicePixelRatio || 1);
+        const position = fileDropClientPoint(event.position);
         setFileDropTargetGroupId(editorGroupAtPoint(position.x, position.y));
         return;
       }
       setFileDropTargetGroupId(undefined);
       if (event.type === "drop") {
-        const position = event.position.toLogical(window.devicePixelRatio || 1);
+        const position = fileDropClientPoint(event.position);
         void openDroppedPaths(event.paths, editorGroupAtPoint(position.x, position.y));
       }
     });
