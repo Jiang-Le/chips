@@ -54,6 +54,25 @@ export function activateDocumentInGroup(workspace: EditorWorkspace, groupId: str
   };
 }
 
+export function insertDocumentInGroup(
+  workspace: EditorWorkspace,
+  groupId: string,
+  documentId: string,
+  index: number,
+): EditorWorkspace {
+  if (!workspace.groups.some((group) => group.id === groupId)) return workspace;
+  return {
+    ...workspace,
+    activeGroupId: groupId,
+    groups: workspace.groups.map((group) => {
+      if (group.id !== groupId) return group;
+      const documentIds = group.documentIds.filter((id) => id !== documentId);
+      documentIds.splice(Math.max(0, Math.min(index, documentIds.length)), 0, documentId);
+      return { ...group, documentIds, activeDocumentId: documentId };
+    }),
+  };
+}
+
 export function replaceDocumentInWorkspace(workspace: EditorWorkspace, previousId: string, documentId: string): EditorWorkspace {
   return {
     ...workspace,

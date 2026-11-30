@@ -205,6 +205,11 @@ fn read_text_file(
 }
 
 #[tauri::command]
+fn file_exists(path: String) -> bool {
+    Path::new(&path).is_file()
+}
+
+#[tauri::command]
 fn read_directory(path: String) -> Result<NativeDirectoryListing, String> {
     let directory = PathBuf::from(&path);
     if !directory.is_dir() {
@@ -949,6 +954,13 @@ pub fn run() {
             )?;
             let close_tab =
                 MenuItem::with_id(handle, "close_tab", "关闭标签页", true, Some("CmdOrCtrl+W"))?;
+            let reopen_closed_tab = MenuItem::with_id(
+                handle,
+                "reopen_closed_tab",
+                "重新打开已关闭标签页",
+                true,
+                Some("CmdOrCtrl+Shift+T"),
+            )?;
             let file_menu = SubmenuBuilder::new(handle, "文件")
                 .items(&[&new_file, &new_window])
                 .separator()
@@ -956,7 +968,7 @@ pub fn run() {
                 .separator()
                 .items(&[&save_file, &save_as])
                 .separator()
-                .item(&close_tab)
+                .items(&[&close_tab, &reopen_closed_tab])
                 .build()?;
 
             let undo = MenuItem::with_id(handle, "undo", "撤销", true, Some("CmdOrCtrl+Z"))?;
@@ -1049,7 +1061,18 @@ pub fn run() {
                 .items(&[&create_plugin, &reload_plugins, &open_plugin_directory])
                 .build()?;
 
+            let previous_tab = MenuItem::with_id(
+                handle,
+                "previous_tab",
+                "切换到上一标签页",
+                true,
+                None::<&str>,
+            )?;
+            let next_tab =
+                MenuItem::with_id(handle, "next_tab", "切换到下一标签页", true, None::<&str>)?;
             let window_menu = SubmenuBuilder::new(handle, "窗口")
+                .items(&[&previous_tab, &next_tab])
+                .separator()
                 .minimize_with_text("最小化")
                 .maximize_with_text("缩放")
                 .fullscreen_with_text("进入全屏")
@@ -1080,6 +1103,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             read_text_file,
+            file_exists,
             read_directory,
             write_text_file,
             watch_file,
@@ -1138,6 +1162,19 @@ mod tests {
 
         let file = read_text_file(file_path.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(file.content, "arbitrary extension");
+    }
+
+    #[test]
+    fn reports_only_existing_files() {
+        let temporary = tempfile::tempdir().unwrap();
+        let file_path = temporary.path().join("closed-tab.txt");
+        fs::write(&file_path, "content").unwrap();
+        assert!(file_exists(file_path.to_string_lossy().into_owned()));
+        fs::remove_file(&file_path).unwrap();
+        assert!(!file_exists(file_path.to_string_lossy().into_owned()));
+        assert!(!file_exists(
+            temporary.path().to_string_lossy().into_owned()
+        ));
     }
 
     #[test]

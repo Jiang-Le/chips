@@ -50,6 +50,11 @@ export async function readFileAtPath(path: string, preferredEncoding?: TextEncod
   return invoke<NativeTextFile>("read_text_file", { path, preferredEncoding });
 }
 
+export async function fileExists(path: string): Promise<boolean> {
+  if (!isTauri) return true;
+  return invoke<boolean>("file_exists", { path });
+}
+
 export async function saveDocumentFile(document: EditorDocument, saveAs = false): Promise<{ path: string; modifiedMillis: number }> {
   if (!isTauri) throw new Error("请在 Tauri 桌面窗口中保存文件");
   let path = document.path;

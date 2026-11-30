@@ -12,7 +12,7 @@ Chips 是一个基于 Tauri 2、CodeMirror 6、React 和 TypeScript 的桌面文
 - txt、Markdown、JSON、JavaScript/TypeScript、Python 高亮
 - 行号、当前行、括号匹配、自动配对、折叠、`Cmd/Ctrl + G` 跳行和文档大纲
 - 任意扩展名文本文件、目录树浏览、拖放打开文件或目录、编辑器组面包屑和系统文件对话框
-- 多标签页、多窗口、标签页拖拽与编辑器组拆分
+- 多标签页、多窗口、标签页拖拽与编辑器组拆分，支持 `Ctrl + Tab` / `Ctrl + Shift + Tab` 切换标签页和 `Cmd/Ctrl + Shift + T` 恢复已关闭标签页
 - 8 秒恢复快照，可开关的已命名文件自动保存
 - 原子文件写入和目录级原生文件监听
 - 双栏文本差异视图

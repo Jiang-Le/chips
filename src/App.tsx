@@ -10,6 +10,7 @@ import {
   createEditorWorkspace,
   documentViewCount,
   getEditorGroup,
+  insertDocumentInGroup,
   moveDocumentToGroup,
   removeDocumentFromGroup,
   splitEditorGroup,
@@ -26,6 +27,7 @@ import {
   createRuntimePlugin,
   createWindow,
   deleteRecoverySnapshot,
+  fileExists,
   isTauri,
   loadWorkspaceSession,
   listRecoverySnapshots,
@@ -233,6 +235,13 @@ interface TabDropTarget {
   indicator?: { left: number; top: number; height: number };
 }
 
+interface ClosedTab {
+  document: EditorDocument;
+  groupId: string;
+  index: number;
+  pluginView?: PluginView;
+}
+
 function tabDropTargetAtPoint(x: number, y: number, workspace: EditorWorkspace): TabDropTarget | undefined {
   const element = document.elementFromPoint(x, y);
   const groupElement = element?.closest<HTMLElement>("[data-editor-group-id]");
@@ -336,6 +345,7 @@ export function App() {
   const suppressTabClick = useRef(false);
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
   const closingDocumentIds = useRef(new Set<string>());
+  const closedTabs = useRef<ClosedTab[]>([]);
   const toastTimer = useRef<number | undefined>(undefined);
   const pluginReloadTimer = useRef<number | undefined>(undefined);
   const sessionSaveTimer = useRef<number | undefined>(undefined);
@@ -347,9 +357,11 @@ export function App() {
   const documentsRef = useRef(documents);
   const workspaceRef = useRef(workspace);
   const preferencesRef = useRef(preferences);
+  const pluginViewsRef = useRef(pluginViews);
   documentsRef.current = documents;
   workspaceRef.current = workspace;
   preferencesRef.current = preferences;
+  pluginViewsRef.current = pluginViews;
 
   const activeGroup = getEditorGroup(workspace);
   const activeId = activeGroup.activeDocumentId ?? documents[0].id;
@@ -869,6 +881,14 @@ export function App() {
 
       document = documentsRef.current.find((item) => item.id === id);
       if (!document || !workspaceRef.current.groups.some((group) => group.id === groupId && group.documentIds.includes(id))) return;
+      const closingGroup = getEditorGroup(workspaceRef.current, groupId);
+      closedTabs.current.push({
+        document: { ...document },
+        groupId,
+        index: closingGroup.documentIds.indexOf(id),
+        pluginView: document.pluginViewKey ? pluginViewsRef.current.get(document.pluginViewKey) : undefined,
+      });
+      if (closedTabs.current.length > 50) closedTabs.current.shift();
       const lastView = documentViewCount(workspaceRef.current, id) === 1;
       let nextWorkspace = removeDocumentFromGroup(workspaceRef.current, groupId, id);
       if (!lastView) {
@@ -905,6 +925,59 @@ export function App() {
     }
   }, []);
 
+  const reopenClosedTab = useCallback(async () => {
+    let closed = closedTabs.current.pop();
+    while (closed?.document.path && !await fileExists(closed.document.path)) {
+      closed = closedTabs.current.pop();
+    }
+    if (!closed) {
+      notify("没有可重新打开的标签页");
+      return;
+    }
+
+    let nextDocuments = documentsRef.current;
+    let nextWorkspace = workspaceRef.current;
+    if (!nextDocuments.some((document) => document.id === closed.document.id)) {
+      const pristineBlank = nextDocuments.length === 1
+        && !nextDocuments[0].path
+        && !nextDocuments[0].content
+        && !nextDocuments[0].dirty
+        && !nextDocuments[0].pluginViewKey;
+      if (pristineBlank) {
+        nextWorkspace = removeDocumentFromAllGroups(nextWorkspace, nextDocuments[0].id);
+        nextDocuments = [closed.document];
+      } else {
+        nextDocuments = [...nextDocuments, closed.document];
+      }
+      documentsRef.current = nextDocuments;
+      setDocuments(nextDocuments);
+
+      if (closed.document.pluginViewKey && closed.pluginView) {
+        pluginViewDocumentIds.current.set(closed.document.pluginViewKey, closed.document.id);
+        setPluginViews((current) => new Map(current).set(closed.document.pluginViewKey!, closed.pluginView!));
+      }
+    }
+
+    const targetGroupId = nextWorkspace.groups.some((group) => group.id === closed.groupId)
+      ? closed.groupId
+      : nextWorkspace.activeGroupId;
+    nextWorkspace = insertDocumentInGroup(nextWorkspace, targetGroupId, closed.document.id, closed.index);
+    workspaceRef.current = nextWorkspace;
+    setWorkspace(nextWorkspace);
+  }, [notify]);
+
+  const switchTab = useCallback((offset: -1 | 1) => {
+    setWorkspace((current) => {
+      const group = getEditorGroup(current);
+      if (group.documentIds.length < 2) return current;
+      const currentIndex = Math.max(0, group.documentIds.indexOf(group.activeDocumentId ?? ""));
+      const nextIndex = (currentIndex + offset + group.documentIds.length) % group.documentIds.length;
+      const next = activateDocumentInGroup(current, group.id, group.documentIds[nextIndex]);
+      workspaceRef.current = next;
+      return next;
+    });
+  }, []);
+
   const runCommand = useCallback((command: EditorCommand) => {
     if (command.isEnabled && !command.isEnabled(pluginContext)) return;
     void Promise.resolve().then(() => command.run(pluginContext)).catch((error) => {
@@ -929,6 +1002,7 @@ export function App() {
       case "save_file": if (currentDocumentId) void saveById(currentDocumentId); break;
       case "save_as": if (currentDocumentId) void saveById(currentDocumentId, true); break;
       case "close_tab": if (currentDocumentId) void closeDocument(currentGroup.id, currentDocumentId); break;
+      case "reopen_closed_tab": void reopenClosedTab(); break;
       case "undo": if (view) undo(view); break;
       case "redo": if (view) redo(view); break;
       case "find": {
@@ -940,6 +1014,8 @@ export function App() {
       case "select_next_occurrence": if (view) selectNextOccurrence(view); break;
       case "add_cursor_above": if (view) addCursorAbove(view); break;
       case "add_cursor_below": if (view) addCursorBelow(view); break;
+      case "previous_tab": switchTab(-1); break;
+      case "next_tab": switchTab(1); break;
       case "sidebar_files": toggleSidebar("files"); break;
       case "sidebar_outline": toggleSidebar("outline"); break;
       case "sidebar_recovery": toggleSidebar("recovery"); break;
@@ -954,7 +1030,7 @@ export function App() {
       case "reload_plugins": void reloadPlugins(true); break;
       case "open_plugin_directory": void showPluginDirectory(); break;
     }
-  }, [closeDocument, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, saveById, showPluginDirectory, splitEditor, toggleSidebar]);
+  }, [closeDocument, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, reopenClosedTab, saveById, showPluginDirectory, splitEditor, switchTab, toggleSidebar]);
 
   const bindCommandShortcut = useCallback((commandKey: string, shortcut: string | null): boolean => {
     const target = shortcutCommands.find((entry) => entry.key === commandKey);
