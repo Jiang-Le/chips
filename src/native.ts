@@ -112,6 +112,12 @@ export async function onAppMenu(callback: (command: string) => void): Promise<Un
   return listen<string>("app-menu", (event) => callback(event.payload));
 }
 
+export async function setMenuShortcuts(
+  bindings: Array<{ menuId: string; accelerator: string | null }>,
+): Promise<void> {
+  if (isTauri) await invoke("set_menu_shortcuts", { bindings });
+}
+
 export interface RuntimePluginSource {
   name: string;
   path: string;

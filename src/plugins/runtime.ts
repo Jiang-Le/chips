@@ -36,7 +36,12 @@ function validatePlugin(value: unknown, file: string): ChipsPlugin {
   if (!plugin.id || typeof plugin.id !== "string") throw new Error(`${file} 缺少字符串 id`);
   if (!plugin.name || typeof plugin.name !== "string") throw new Error(`${file} 缺少字符串 name`);
   if (plugin.commands && !Array.isArray(plugin.commands)) throw new Error(`${file} 的 commands 必须是数组`);
-  return plugin as ChipsPlugin;
+  const commands = plugin.commands?.map((command) => {
+    if (!command || typeof command !== "object") return command;
+    const { shortcut: _legacyShortcut, ...supportedCommand } = command as typeof command & { shortcut?: unknown };
+    return supportedCommand;
+  });
+  return { ...plugin, commands } as ChipsPlugin;
 }
 
 async function importPlugin(pluginSource: RuntimePluginSource): Promise<ChipsPlugin> {

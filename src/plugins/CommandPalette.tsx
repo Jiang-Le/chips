@@ -3,8 +3,6 @@ import type { EditorCommand, PluginContext } from "./sdk";
 import {
   effectiveCommandShortcut,
   formatShortcut,
-  isSafeCommandShortcut,
-  shortcutFromKeyboardEvent,
   type CommandShortcutOverrides,
 } from "./shortcuts";
 
@@ -28,8 +26,6 @@ interface CommandPaletteProps {
   onCreatePlugin(): void;
   onReloadPlugins(): void;
   onOpenPluginDirectory(): void;
-  onBindShortcut(commandKey: string, shortcut: string | null): boolean;
-  onMessage(message: string): void;
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
@@ -37,7 +33,6 @@ export function CommandPalette(props: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [numberBuffer, setNumberBuffer] = useState("");
-  const [capturingCommandKey, setCapturingCommandKey] = useState<string>();
   const paletteRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -48,7 +43,11 @@ export function CommandPalette(props: CommandPaletteProps) {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return props.commands;
     return props.commands.filter((entry) => {
-      const shortcut = effectiveCommandShortcut(entry.command, entry.key, props.shortcutOverrides);
+      const shortcut = effectiveCommandShortcut({
+        key: entry.key,
+        label: entry.command.label,
+        source: entry.pluginName,
+      }, props.shortcutOverrides);
       return [entry.command.label, entry.command.id, entry.pluginName, entry.pluginId, shortcut]
         .filter(Boolean)
         .some((value) => value!.toLocaleLowerCase().includes(needle));
@@ -120,30 +119,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     }, 850);
   };
 
-  const handleShortcutCapture = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (!capturingCommandKey) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.key === "Escape") {
-      setCapturingCommandKey(undefined);
-      return true;
-    }
-    if (event.key === "Backspace" || event.key === "Delete") {
-      if (props.onBindShortcut(capturingCommandKey, null)) setCapturingCommandKey(undefined);
-      return true;
-    }
-    const shortcut = shortcutFromKeyboardEvent(event.nativeEvent);
-    if (!shortcut) return true;
-    if (!isSafeCommandShortcut(shortcut)) {
-      props.onMessage("快捷键需包含 Command/Ctrl、Option/Alt、Shift，或使用功能键");
-      return true;
-    }
-    if (props.onBindShortcut(capturingCommandKey, shortcut)) setCapturingCommandKey(undefined);
-    return true;
-  };
-
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (handleShortcutCapture(event)) return;
     const mod = event.metaKey || event.ctrlKey;
     if (mod && event.key.toLowerCase() === "f") {
       event.preventDefault();
@@ -210,8 +186,11 @@ export function CommandPalette(props: CommandPaletteProps) {
       {filteredCommands.length === 0 && <div className="command-empty">没有匹配的命令</div>}
       {filteredCommands.map((entry, index) => {
         const enabled = commandEnabled(entry);
-        const shortcut = effectiveCommandShortcut(entry.command, entry.key, props.shortcutOverrides);
-        const capturing = capturingCommandKey === entry.key;
+        const shortcut = effectiveCommandShortcut({
+          key: entry.key,
+          label: entry.command.label,
+          source: entry.pluginName,
+        }, props.shortcutOverrides);
         return <div
           className={`command-row ${index === selectedIndex ? "selected" : ""} ${enabled ? "" : "disabled"}`}
           data-command-index={index}
@@ -224,17 +203,7 @@ export function CommandPalette(props: CommandPaletteProps) {
             <kbd>{index + 1}</kbd>
             <span><strong>{entry.command.label}</strong><small>{entry.pluginName}</small></span>
           </button>
-          <button
-            className={`command-shortcut ${capturing ? "capturing" : ""}`}
-            onClick={() => {
-              setCapturingCommandKey(entry.key);
-              focusPalette();
-            }}
-            aria-label={`为“${entry.command.label}”绑定快捷键`}
-            title="点击后按下快捷键，Delete 清除，Esc 取消"
-          >
-            {capturing ? "按下快捷键" : formatShortcut(shortcut) || "绑定"}
-          </button>
+          {shortcut && <kbd className="command-shortcut">{formatShortcut(shortcut)}</kbd>}
         </div>;
       })}
     </div>

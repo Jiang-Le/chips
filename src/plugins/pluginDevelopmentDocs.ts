@@ -62,7 +62,6 @@ interface ChipsPlugin {
 {
   id: "uppercase",
   label: "选中内容转为大写",
-  shortcut: "Mod+Shift+U",
   isEnabled(context) {
     return Boolean(context.getEditorView()?.state.selection.main.empty === false);
   },
@@ -82,7 +81,7 @@ interface ChipsPlugin {
 }
 \`\`\`
 
-\`isEnabled\` 可以根据当前编辑器状态控制命令是否可用。\`run\` 可以同步执行或返回 Promise。
+\`isEnabled\` 可以根据当前编辑器状态控制命令是否可用。\`run\` 可以同步执行或返回 Promise。命令快捷键统一在 Chips 的“设置 → 快捷键”中绑定。
 
 ## PluginContext
 

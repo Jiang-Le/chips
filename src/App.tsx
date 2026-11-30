@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
-import { openSearchPanel } from "@codemirror/search";
-import { redo, undo } from "@codemirror/commands";
+import { openSearchPanel, selectNextOccurrence } from "@codemirror/search";
+import { addCursorAbove, addCursorBelow, redo, undo } from "@codemirror/commands";
+import { APP_SHORTCUT_COMMANDS, type AppCommandId } from "./commands";
 import { EditorSurface } from "./editor/EditorSurface";
 import {
   activateDocumentInGroup,
@@ -39,12 +40,14 @@ import {
   saveDocumentFile,
   saveRecoverySnapshot,
   saveWorkspaceSession,
+  setMenuShortcuts,
   watchFile,
   watchRuntimePluginDirectory,
 } from "./native";
 import { staticPlugins } from "./plugins";
 import { CommandPalette, type PluginCommandEntry } from "./plugins/CommandPalette";
 import { PluginViewHost } from "./plugins/PluginViewHost";
+import { SettingsPanel } from "./settings/SettingsPanel";
 import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
 import type {
   EditorCommand,
@@ -60,6 +63,7 @@ import {
   effectiveCommandShortcut,
   shortcutFromKeyboardEvent,
   type CommandShortcutOverrides,
+  type ShortcutCommandDefinition,
 } from "./plugins/shortcuts";
 import type {
   CursorInfo,
@@ -88,22 +92,6 @@ const LANGUAGE_OPTIONS: Array<{ value: LanguageId; label: string }> = [
   { value: "javascript", label: "JavaScript / TypeScript" },
   { value: "python", label: "Python" },
 ];
-const RESERVED_COMMAND_SHORTCUTS = new Set([
-  "Mod+N",
-  "Mod+Shift+N",
-  "Mod+O",
-  "Mod+Shift+O",
-  "Mod+S",
-  "Mod+Shift+S",
-  "Mod+W",
-  "Mod+Z",
-  "Mod+Shift+Z",
-  "Mod+F",
-  "Mod+G",
-  "Mod+Shift+P",
-  "Mod+Backslash",
-  "Alt+Z",
-]);
 const emptyCursor: CursorInfo = { line: 1, column: 1, selections: 1, selectedCharacters: 0 };
 
 function newId(): string {
@@ -198,6 +186,31 @@ function clampSidebarWidth(width: number): number {
   return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(width, MAX_SIDEBAR_WIDTH, availableWidth)));
 }
 
+function nativeMenuAccelerator(shortcut?: string): string | null {
+  if (!shortcut) return null;
+  const aliases: Record<string, string> = {
+    Mod: "CmdOrCtrl",
+    Meta: "Command",
+    Ctrl: "Control",
+    ArrowUp: "Up",
+    ArrowDown: "Down",
+    ArrowLeft: "Left",
+    ArrowRight: "Right",
+    Equal: "=",
+    Minus: "-",
+    Comma: ",",
+    Period: ".",
+    Slash: "/",
+    Backslash: "\\",
+    Backquote: "`",
+    BracketLeft: "[",
+    BracketRight: "]",
+    Semicolon: ";",
+    Quote: "'",
+  };
+  return shortcut.split("+").map((part) => aliases[part] ?? part).join("+");
+}
+
 function removeDocumentFromAllGroups(workspace: EditorWorkspace, documentId: string): EditorWorkspace {
   return workspace.groups.reduce((current, group) => {
     const currentGroup = current.groups.find((candidate) => candidate.id === group.id);
@@ -256,6 +269,9 @@ export function App() {
   const [workspace, setWorkspace] = useState(() => createEditorWorkspace(documents[0].id));
   const [cursor, setCursor] = useState<CursorInfo>(emptyCursor);
   const [preferences, setPreferences] = useState<EditorPreferences>(() => ({
+    theme: "system",
+    appFontSize: 12,
+    editorFontSize: 14,
     wordWrap: false,
     tabSize: 2,
     insertSpaces: true,
@@ -274,6 +290,10 @@ export function App() {
   });
   const [resizingSidebar, setResizingSidebar] = useState(false);
   const [gotoOpen, setGotoOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [systemTheme, setSystemTheme] = useState<"dark" | "light">(() => (
+    window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"
+  ));
   const [gotoLine, setGotoLine] = useState("");
   const [commandMenu, setCommandMenu] = useState(false);
   const [commandSearchRequest, setCommandSearchRequest] = useState(0);
@@ -334,6 +354,7 @@ export function App() {
   const activeGroup = getEditorGroup(workspace);
   const activeId = activeGroup.activeDocumentId ?? documents[0].id;
   const activeDocument = documents.find((document) => document.id === activeId) ?? documents[0];
+  const resolvedTheme = preferences.theme === "system" ? systemTheme : preferences.theme;
   const outline = useMemo(
     () => activeDocument.pluginViewKey ? [] : buildOutline(activeDocument.content, activeDocument.language),
     [activeDocument.content, activeDocument.language, activeDocument.pluginViewKey],
@@ -347,6 +368,14 @@ export function App() {
       command,
     }))
   )), [activePlugins]);
+  const shortcutCommands = useMemo<ShortcutCommandDefinition[]>(() => [
+    ...APP_SHORTCUT_COMMANDS,
+    ...commandEntries.map((entry) => ({
+      key: entry.key,
+      label: entry.command.label,
+      source: entry.pluginName,
+    })),
+  ], [commandEntries]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -374,6 +403,10 @@ export function App() {
   const closeCommandPalette = useCallback(() => {
     setCommandMenu(false);
     setCommandSearchRequest(0);
+  }, []);
+
+  const updatePreferences = useCallback((update: Partial<EditorPreferences>) => {
+    setPreferences((current) => ({ ...current, ...update }));
   }, []);
 
   const openPluginCreator = useCallback(() => {
@@ -880,19 +913,56 @@ export function App() {
     closeCommandPalette();
   }, [closeCommandPalette, notify, pluginContext]);
 
+  const runAppCommand = useCallback((command: AppCommandId) => {
+    const currentGroup = getEditorGroup(workspaceRef.current);
+    const currentDocumentId = currentGroup.activeDocumentId;
+    const view = currentDocumentId
+      ? editorViews.current.get(`${currentGroup.id}:${currentDocumentId}`)
+      : undefined;
+
+    switch (command) {
+      case "settings": setSettingsOpen(true); break;
+      case "new_file": createNewDocument(); break;
+      case "new_window": void createWindow(); break;
+      case "open_file": void openFile(); break;
+      case "open_directory": void openDirectory(); break;
+      case "save_file": if (currentDocumentId) void saveById(currentDocumentId); break;
+      case "save_as": if (currentDocumentId) void saveById(currentDocumentId, true); break;
+      case "close_tab": if (currentDocumentId) void closeDocument(currentGroup.id, currentDocumentId); break;
+      case "undo": if (view) undo(view); break;
+      case "redo": if (view) redo(view); break;
+      case "find": {
+        if (commandMenu) setCommandSearchRequest((current) => current + 1);
+        else if (view) { openSearchPanel(view); view.focus(); }
+        break;
+      }
+      case "goto_line": setGotoOpen(true); break;
+      case "select_next_occurrence": if (view) selectNextOccurrence(view); break;
+      case "add_cursor_above": if (view) addCursorAbove(view); break;
+      case "add_cursor_below": if (view) addCursorBelow(view); break;
+      case "sidebar_files": toggleSidebar("files"); break;
+      case "sidebar_outline": toggleSidebar("outline"); break;
+      case "sidebar_recovery": toggleSidebar("recovery"); break;
+      case "split_up": splitEditor("up"); break;
+      case "split_down": splitEditor("down"); break;
+      case "split_left": splitEditor("left"); break;
+      case "split_right": splitEditor("right"); break;
+      case "toggle_word_wrap": setPreferences((current) => ({ ...current, wordWrap: !current.wordWrap })); break;
+      case "toggle_auto_save": setPreferences((current) => ({ ...current, autoSave: !current.autoSave })); break;
+      case "plugin_commands": openCommandPalette(); break;
+      case "create_plugin": openPluginCreator(); break;
+      case "reload_plugins": void reloadPlugins(true); break;
+      case "open_plugin_directory": void showPluginDirectory(); break;
+    }
+  }, [closeDocument, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, saveById, showPluginDirectory, splitEditor, toggleSidebar]);
+
   const bindCommandShortcut = useCallback((commandKey: string, shortcut: string | null): boolean => {
-    const target = commandEntries.find((entry) => entry.key === commandKey);
+    const target = shortcutCommands.find((entry) => entry.key === commandKey);
     if (!target) return false;
     const canonical = shortcut ? canonicalizeShortcut(shortcut) : undefined;
-    const defaultShortcut = canonicalizeShortcut(target.command.shortcut);
-    if (canonical && RESERVED_COMMAND_SHORTCUTS.has(canonical) && canonical !== defaultShortcut) {
-      notify("该快捷键已被 Chips 菜单命令使用，请选择其他组合");
-      return false;
-    }
-
-    const conflict = canonical ? commandEntries.find((entry) => (
+    const conflict = canonical ? shortcutCommands.find((entry) => (
       entry.key !== commandKey
-      && effectiveCommandShortcut(entry.command, entry.key, shortcutOverrides) === canonical
+      && effectiveCommandShortcut(entry, shortcutOverrides) === canonical
     )) : undefined;
 
     setShortcutOverrides((current) => {
@@ -901,7 +971,8 @@ export function App() {
         if (conflict) {
           next[conflict.key] = null;
         }
-        next[commandKey] = canonical;
+        if (canonical === canonicalizeShortcut(target.defaultShortcut)) delete next[commandKey];
+        else next[commandKey] = canonical;
       } else {
         next[commandKey] = null;
       }
@@ -909,12 +980,30 @@ export function App() {
       return next;
     });
     if (canonical && conflict) {
-      notify(`已绑定“${target.command.label}”，并从“${conflict.command.label}”移除相同快捷键`);
+      notify(`已绑定“${target.label}”，并从“${conflict.label}”移除相同快捷键`);
     } else {
-      notify(canonical ? `已绑定快捷键 · ${target.command.label}` : `已清除快捷键 · ${target.command.label}`);
+      notify(canonical ? `已绑定快捷键 · ${target.label}` : `已清除快捷键 · ${target.label}`);
     }
     return true;
-  }, [commandEntries, notify, shortcutOverrides]);
+  }, [notify, shortcutCommands, shortcutOverrides]);
+
+  const resetCommandShortcut = useCallback((commandKey: string) => {
+    const target = shortcutCommands.find((entry) => entry.key === commandKey);
+    if (!target) return;
+    const defaultShortcut = canonicalizeShortcut(target.defaultShortcut);
+    const conflict = defaultShortcut ? shortcutCommands.find((entry) => (
+      entry.key !== commandKey
+      && effectiveCommandShortcut(entry, shortcutOverrides) === defaultShortcut
+    )) : undefined;
+    setShortcutOverrides((current) => {
+      const next = { ...current };
+      if (conflict) next[conflict.key] = null;
+      delete next[commandKey];
+      localStorage.setItem(COMMAND_SHORTCUTS_KEY, JSON.stringify(next));
+      return next;
+    });
+    if (conflict) notify(`已恢复“${target.label}”，并从“${conflict.label}”移除相同快捷键`);
+  }, [notify, shortcutCommands, shortcutOverrides]);
 
   const reloadExternal = useCallback(async () => {
     if (!externalPath) return;
@@ -962,6 +1051,13 @@ export function App() {
   }, [preferences]);
 
   useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const updateTheme = () => setSystemTheme(media.matches ? "light" : "dark");
+    media.addEventListener("change", updateTheme);
+    return () => media.removeEventListener("change", updateTheme);
+  }, []);
+
+  useEffect(() => {
     localStorage.setItem(SIDEBAR_WIDTH_KEY, JSON.stringify(sidebarWidth));
   }, [sidebarWidth]);
 
@@ -995,10 +1091,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const overlayOpen = commandMenu || newPluginOpen || gotoOpen;
+    const overlayOpen = commandMenu || newPluginOpen || gotoOpen || settingsOpen;
     if (overlayWasOpen.current && !overlayOpen) focusActiveEditor();
     overlayWasOpen.current = overlayOpen;
-  }, [commandMenu, focusActiveEditor, gotoOpen, newPluginOpen]);
+  }, [commandMenu, focusActiveEditor, gotoOpen, newPluginOpen, settingsOpen]);
 
   useEffect(() => {
     documentListeners.current.forEach((listener) => {
@@ -1135,21 +1231,38 @@ export function App() {
   }, [activePlugins, pluginContext]);
 
   useEffect(() => {
+    const bindings = APP_SHORTCUT_COMMANDS
+      .filter((command) => "menuId" in command)
+      .map((command) => ({
+        menuId: command.menuId,
+        accelerator: nativeMenuAccelerator(effectiveCommandShortcut(command, shortcutOverrides)),
+      }));
+    void setMenuShortcuts(bindings).catch((error) => notify(`更新菜单快捷键失败 · ${String(error)}`));
+  }, [notify, shortcutOverrides]);
+
+  useEffect(() => {
     const onCommandShortcut = (event: KeyboardEvent) => {
-      if (event.repeat || commandMenu || newPluginOpen || gotoOpen) return;
+      if (event.repeat || commandMenu || newPluginOpen || gotoOpen || settingsOpen) return;
       const shortcut = shortcutFromKeyboardEvent(event);
-      if (!shortcut || (isTauri && RESERVED_COMMAND_SHORTCUTS.has(shortcut))) return;
-      const entry = commandEntries.find((candidate) => (
-        effectiveCommandShortcut(candidate.command, candidate.key, shortcutOverrides) === shortcut
+      if (!shortcut) return;
+      const matched = shortcutCommands.find((candidate) => (
+        effectiveCommandShortcut(candidate, shortcutOverrides) === shortcut
       ));
-      if (!entry || (entry.command.isEnabled && !entry.command.isEnabled(pluginContext))) return;
+      if (!matched) return;
+
+      const appCommand = APP_SHORTCUT_COMMANDS.find((candidate) => candidate.key === matched.key);
+      if (appCommand && isTauri && "menuId" in appCommand) return;
+
+      const pluginEntry = appCommand ? undefined : commandEntries.find((entry) => entry.key === matched.key);
+      if (pluginEntry?.command.isEnabled && !pluginEntry.command.isEnabled(pluginContext)) return;
       event.preventDefault();
       event.stopPropagation();
-      runCommand(entry.command);
+      if (appCommand) runAppCommand(appCommand.commandId);
+      else if (pluginEntry) runCommand(pluginEntry.command);
     };
     window.addEventListener("keydown", onCommandShortcut, true);
     return () => window.removeEventListener("keydown", onCommandShortcut, true);
-  }, [commandEntries, commandMenu, gotoOpen, newPluginOpen, pluginContext, runCommand, shortcutOverrides]);
+  }, [commandEntries, commandMenu, gotoOpen, newPluginOpen, pluginContext, runAppCommand, runCommand, settingsOpen, shortcutCommands, shortcutOverrides]);
 
   useEffect(() => {
     if (!tabMenu) return;
@@ -1240,36 +1353,7 @@ export function App() {
 
   useEffect(() => {
     const unlistenPromise = onAppMenu((command) => {
-      const currentGroup = getEditorGroup(workspaceRef.current);
-      const currentDocumentId = currentGroup.activeDocumentId;
-      const view = currentDocumentId
-        ? editorViews.current.get(`${currentGroup.id}:${currentDocumentId}`)
-        : undefined;
       switch (command) {
-        case "new_file": createNewDocument(); break;
-        case "new_window": void createWindow(); break;
-        case "open_file": void openFile(); break;
-        case "open_directory": void openDirectory(); break;
-        case "save_file": if (currentDocumentId) void saveById(currentDocumentId); break;
-        case "save_as": if (currentDocumentId) void saveById(currentDocumentId, true); break;
-        case "close_tab": if (currentDocumentId) void closeDocument(currentGroup.id, currentDocumentId); break;
-        case "undo": if (view) undo(view); break;
-        case "redo": if (view) redo(view); break;
-        case "find": {
-          if (commandMenu) setCommandSearchRequest((current) => current + 1);
-          else if (view) { openSearchPanel(view); view.focus(); }
-          break;
-        }
-        case "goto_line": setGotoOpen(true); break;
-        case "sidebar_files": toggleSidebar("files"); break;
-        case "sidebar_outline": toggleSidebar("outline"); break;
-        case "sidebar_recovery": toggleSidebar("recovery"); break;
-        case "split_up": splitEditor("up"); break;
-        case "split_down": splitEditor("down"); break;
-        case "split_left": splitEditor("left"); break;
-        case "split_right": splitEditor("right"); break;
-        case "toggle_word_wrap": setPreferences((current) => ({ ...current, wordWrap: !current.wordWrap })); break;
-        case "toggle_auto_save": setPreferences((current) => ({ ...current, autoSave: !current.autoSave })); break;
         case "format_document": {
           const format = commandEntries.find((item) => item.command.id === "format-document");
           if (format) runCommand(format.command);
@@ -1280,34 +1364,11 @@ export function App() {
           if (compare) runCommand(compare.command);
           break;
         }
-        case "plugin_commands": openCommandPalette(); break;
-        case "create_plugin": openPluginCreator(); break;
-        case "reload_plugins": void reloadPlugins(true); break;
-        case "open_plugin_directory": void showPluginDirectory(); break;
+        default: runAppCommand(command as AppCommandId);
       }
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
-  }, [closeDocument, commandEntries, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, runCommand, saveById, showPluginDirectory, splitEditor, toggleSidebar]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isTauri) return;
-      const mod = event.metaKey || event.ctrlKey;
-      if (!mod) return;
-      const key = event.key.toLowerCase();
-      const currentGroup = getEditorGroup(workspaceRef.current);
-      const currentDocumentId = currentGroup.activeDocumentId;
-      if (key === "p" && event.shiftKey) { event.preventDefault(); openCommandPalette(); }
-      else if (key === "o" && event.shiftKey) { event.preventDefault(); void openDirectory(); }
-      else if (key === "o") { event.preventDefault(); void openFile(); }
-      else if (key === "n") { event.preventDefault(); createNewDocument(); }
-      else if (key === "s" && currentDocumentId) { event.preventDefault(); void saveById(currentDocumentId, event.shiftKey); }
-      else if (key === "w" && currentDocumentId) { event.preventDefault(); void closeDocument(currentGroup.id, currentDocumentId); }
-      else if (key === "\\") { event.preventDefault(); splitEditor("right"); }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeDocument, createNewDocument, openCommandPalette, openDirectory, openFile, saveById, splitEditor]);
+  }, [commandEntries, runAppCommand, runCommand]);
 
   const setEncoding = async (encoding: TextEncoding) => {
     if (activeDocument.path && !activeDocument.dirty) {
@@ -1491,7 +1552,6 @@ export function App() {
                   if (currentGroup.id === group.id && currentGroup.activeDocumentId === document.id) setCursor(info);
                 }}
                 onFocus={(id) => activateDocument(id, group.id)}
-                onGotoRequest={() => setGotoOpen(true)}
                 onReady={(_, view) => view ? editorViews.current.set(viewKey, view) : editorViews.current.delete(viewKey)}
               />}
           </div>;
@@ -1506,7 +1566,14 @@ export function App() {
   };
 
   return (
-    <div className={`app-shell ${isTauri && navigator.userAgent.includes("Mac") ? "mac-titlebar" : ""}`}>
+    <div
+      className={`app-shell ${isTauri && navigator.userAgent.includes("Mac") ? "mac-titlebar" : ""}`}
+      data-theme={resolvedTheme}
+      style={{
+        "--app-font-size": `${preferences.appFontSize}px`,
+        "--editor-font-size": `${preferences.editorFontSize}px`,
+      } as React.CSSProperties}
+    >
       <header className="titlebar" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region><span className="brand-mark" data-tauri-drag-region>C</span><span data-tauri-drag-region>CHIPS</span></div>
         <div className="document-title" data-tauri-drag-region>{activeDocument.name}{activeDocument.dirty ? " •" : ""}</div>
@@ -1664,8 +1731,19 @@ export function App() {
           onCreatePlugin={openPluginCreator}
           onReloadPlugins={() => void reloadPlugins(true)}
           onOpenPluginDirectory={() => void showPluginDirectory()}
+        />
+      </div>}
+
+      {settingsOpen && <div className="modal-scrim settings-scrim" onMouseDown={() => setSettingsOpen(false)}>
+        <SettingsPanel
+          preferences={preferences}
+          commands={shortcutCommands}
+          shortcutOverrides={shortcutOverrides}
+          onChangePreferences={updatePreferences}
           onBindShortcut={bindCommandShortcut}
+          onResetShortcut={resetCommandShortcut}
           onMessage={notify}
+          onClose={() => setSettingsOpen(false)}
         />
       </div>}
 

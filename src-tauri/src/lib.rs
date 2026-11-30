@@ -14,14 +14,21 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{
-    menu::{MenuBuilder, MenuItem, SubmenuBuilder},
-    Emitter, Manager, State, WebviewWindow, WebviewWindowBuilder,
+    menu::{MenuBuilder, MenuItem, MenuItemKind, SubmenuBuilder},
+    Emitter, Manager, Runtime, State, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
 struct AppState {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MenuShortcutBinding {
+    menu_id: String,
+    accelerator: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -692,6 +699,51 @@ fn reveal_runtime_plugin_directory(app: tauri::AppHandle) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn set_menu_shortcuts(
+    app: tauri::AppHandle,
+    bindings: Vec<MenuShortcutBinding>,
+) -> Result<(), String> {
+    let menu = app.menu().ok_or("应用菜单尚未初始化")?;
+    for binding in &bindings {
+        let item = find_menu_item(
+            menu.items().map_err(|error| error.to_string())?,
+            &binding.menu_id,
+        )?
+        .ok_or_else(|| format!("找不到菜单项 {}", binding.menu_id))?;
+        item.set_accelerator(None::<&str>)
+            .map_err(|error| format!("无法清除菜单快捷键 {}: {error}", binding.menu_id))?;
+    }
+    for binding in bindings {
+        let item = find_menu_item(
+            menu.items().map_err(|error| error.to_string())?,
+            &binding.menu_id,
+        )?
+        .ok_or_else(|| format!("找不到菜单项 {}", binding.menu_id))?;
+        item.set_accelerator(binding.accelerator.as_deref())
+            .map_err(|error| format!("无法更新菜单快捷键 {}: {error}", binding.menu_id))?;
+    }
+    Ok(())
+}
+
+fn find_menu_item<R: Runtime>(
+    items: Vec<MenuItemKind<R>>,
+    menu_id: &str,
+) -> Result<Option<MenuItem<R>>, String> {
+    for item in items {
+        if item.id().0 == menu_id {
+            return Ok(item.as_menuitem().cloned());
+        }
+        if let Some(submenu) = item.as_submenu() {
+            let children = submenu.items().map_err(|error| error.to_string())?;
+            if let Some(found) = find_menu_item(children, menu_id)? {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
 fn watch_runtime_plugins(
     window: WebviewWindow,
     app: tauri::AppHandle,
@@ -855,8 +907,11 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
 
+            let settings =
+                MenuItem::with_id(handle, "settings", "设置…", true, Some("CmdOrCtrl+,"))?;
             let app_menu = SubmenuBuilder::new(handle, "Chips")
                 .about(None)
+                .item(&settings)
                 .separator()
                 .hide_with_text("隐藏 Chips")
                 .hide_others_with_text("隐藏其他")
@@ -1038,6 +1093,7 @@ pub fn run() {
             create_runtime_plugin,
             reveal_runtime_plugin_directory,
             watch_runtime_plugins,
+            set_menu_shortcuts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Chips");

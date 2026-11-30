@@ -85,7 +85,6 @@ declare module "@chips/plugin" {
     commands?: Array<{
       id: string;
       label: string;
-      shortcut?: string;
       isEnabled?: (context: PluginContext) => boolean;
       run(context: PluginContext): void | Promise<void>;
     }>;
@@ -115,7 +114,6 @@ declare module "@chips/plugin" {
       theme(spec: Record<string, any>): Extension;
     };
     Facet: any;
-    keymap: any;
     MergeView: {
       new(config: any): MergeView;
     };

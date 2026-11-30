@@ -2,6 +2,7 @@ export type TextEncoding = "utf-8" | "gb2312" | "latin1";
 export type LineEnding = "LF" | "CRLF";
 export type LanguageId = "text" | "markdown" | "json" | "javascript" | "python";
 export type LanguageSource = "auto" | "filename" | "manual";
+export type AppTheme = "system" | "dark" | "light";
 
 export interface EditorDocument {
   id: string;
@@ -66,6 +67,9 @@ export interface OutlineItem {
 }
 
 export interface EditorPreferences {
+  theme: AppTheme;
+  appFontSize: number;
+  editorFontSize: number;
   wordWrap: boolean;
   tabSize: number;
   insertSpaces: boolean;

@@ -1,6 +1,11 @@
-import type { EditorCommand } from "./sdk";
-
 export type CommandShortcutOverrides = Record<string, string | null>;
+
+export interface ShortcutCommandDefinition {
+  key: string;
+  label: string;
+  source: string;
+  defaultShortcut?: string;
+}
 
 const modifierOrder = ["Mod", "Meta", "Ctrl", "Alt", "Shift"] as const;
 
@@ -123,12 +128,11 @@ export function formatShortcut(shortcut?: string): string {
 }
 
 export function effectiveCommandShortcut(
-  command: EditorCommand,
-  commandKey: string,
+  command: ShortcutCommandDefinition,
   overrides: CommandShortcutOverrides,
 ): string | undefined {
-  if (Object.prototype.hasOwnProperty.call(overrides, commandKey)) {
-    return canonicalizeShortcut(overrides[commandKey] ?? undefined);
+  if (Object.prototype.hasOwnProperty.call(overrides, command.key)) {
+    return canonicalizeShortcut(overrides[command.key] ?? undefined);
   }
-  return canonicalizeShortcut(command.shortcut);
+  return canonicalizeShortcut(command.defaultShortcut);
 }

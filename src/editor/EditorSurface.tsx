@@ -1,8 +1,6 @@
 import { useEffect, useRef } from "react";
 import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import {
-  addCursorAbove,
-  addCursorBelow,
   defaultKeymap,
   history,
   historyKeymap,
@@ -10,7 +8,7 @@ import {
   insertTab,
 } from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentUnit } from "@codemirror/language";
-import { highlightSelectionMatches, search, searchKeymap, selectNextOccurrence } from "@codemirror/search";
+import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   crosshairCursor,
@@ -36,7 +34,6 @@ interface EditorSurfaceProps {
   onChange: (id: string, content: string) => void;
   onCursor: (info: CursorInfo) => void;
   onFocus: (id: string) => void;
-  onGotoRequest: () => void;
   onReady: (id: string, view: EditorView | null) => void;
 }
 
@@ -80,10 +77,6 @@ export function EditorSurface(props: EditorSurfaceProps) {
     });
 
     const customKeys = keymap.of([
-      { key: "Mod-d", run: selectNextOccurrence },
-      { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
-      { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
-      { key: "Mod-g", run: () => { callbacks.current.onGotoRequest(); return true; } },
       { key: "Tab", run: insertTab, shift: indentLess },
       ...closeBracketsKeymap,
       ...searchKeymap,

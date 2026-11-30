@@ -9,7 +9,7 @@ import {
   StateField,
   type Extension,
 } from "@codemirror/state";
-import { Decoration, EditorView, keymap, ViewPlugin, WidgetType } from "@codemirror/view";
+import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import type { EditorDocument, LanguageId } from "../types";
 
 export interface PluginDocument {
@@ -64,7 +64,6 @@ export interface PluginContext {
 export interface EditorCommand {
   id: string;
   label: string;
-  shortcut?: string;
   isEnabled?: (context: PluginContext) => boolean;
   run(context: PluginContext): void | Promise<void>;
 }
@@ -88,7 +87,6 @@ export const codemirror = Object.freeze({
   EditorState,
   EditorView,
   Facet,
-  keymap,
   MergeView,
   StateEffect,
   StateField,
