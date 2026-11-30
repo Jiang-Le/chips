@@ -1,9 +1,17 @@
 import { useEffect, useRef } from "react";
 import { autocompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentLess, insertTab } from "@codemirror/commands";
+import {
+  addCursorAbove,
+  addCursorBelow,
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentLess,
+  insertTab,
+} from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentUnit } from "@codemirror/language";
 import { highlightSelectionMatches, search, searchKeymap, selectNextOccurrence } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   crosshairCursor,
   drawSelection,
@@ -69,19 +77,12 @@ export function EditorSurface(props: EditorSurfaceProps) {
         callbacks.current.onFocus(props.document.id);
         return false;
       },
-      mousedown(event, view) {
-        if ((!event.metaKey && !event.ctrlKey) || event.button !== 0) return false;
-        const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
-        if (position === null) return false;
-        const ranges = [...view.state.selection.ranges, EditorSelection.cursor(position)];
-        view.dispatch({ selection: EditorSelection.create(ranges, ranges.length - 1) });
-        event.preventDefault();
-        return true;
-      },
     });
 
     const customKeys = keymap.of([
       { key: "Mod-d", run: selectNextOccurrence },
+      { key: "Mod-Alt-ArrowUp", run: addCursorAbove },
+      { key: "Mod-Alt-ArrowDown", run: addCursorBelow },
       { key: "Mod-g", run: () => { callbacks.current.onGotoRequest(); return true; } },
       { key: "Tab", run: insertTab, shift: indentLess },
       ...closeBracketsKeymap,
@@ -100,6 +101,7 @@ export function EditorSurface(props: EditorSurfaceProps) {
       drawSelection(),
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
+      EditorView.clickAddsSelectionRange.of((event) => event.metaKey || event.ctrlKey),
       indentUnit.of(" ".repeat(props.preferences.tabSize)),
       bracketMatching(),
       closeBrackets(),

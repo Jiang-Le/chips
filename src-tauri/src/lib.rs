@@ -405,6 +405,20 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         )
         .map_err(|error| format!("无法创建文档比较插件: {error}"))?;
     }
+
+    let formatter_directory = directory.join("document-format");
+    let disabled_formatter_directory = directory.join("document-format.disabled");
+    let formatter = formatter_directory.join("index.ts");
+    let disabled_formatter = disabled_formatter_directory.join("index.ts");
+    if !formatter.exists() && !disabled_formatter.exists() {
+        fs::create_dir_all(&formatter_directory)
+            .map_err(|error| format!("无法创建文档格式化插件目录: {error}"))?;
+        fs::write(
+            &formatter,
+            include_str!("../../examples/plugins/document-format/index.ts"),
+        )
+        .map_err(|error| format!("无法创建文档格式化插件: {error}"))?;
+    }
     Ok(directory)
 }
 
@@ -831,6 +845,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Resized(size) = event {
+                for webview in window.webviews() {
+                    let _ = webview.set_size(*size);
+                }
+            }
+        })
         .setup(|app| {
             let handle = app.handle();
 

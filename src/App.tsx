@@ -39,7 +39,6 @@ import {
   saveDocumentFile,
   saveRecoverySnapshot,
   saveWorkspaceSession,
-  startWindowDrag,
   watchFile,
   watchRuntimePluginDirectory,
 } from "./native";
@@ -135,6 +134,17 @@ function fromNative(file: NativeTextFile): EditorDocument {
   };
 }
 
+function normalizeDocumentLanguage(document: EditorDocument): EditorDocument {
+  const languageSource = document.languageSource ?? (document.path ? "filename" : "auto");
+  return {
+    ...document,
+    language: !document.path && languageSource === "auto"
+      ? inferLanguageFromContent(document.content)
+      : document.language,
+    languageSource,
+  };
+}
+
 function storedJson<T>(key: string, fallback: T): T {
   try {
     const value = localStorage.getItem(key);
@@ -195,6 +205,38 @@ function editorGroupAtPoint(x: number, y: number): string | undefined {
     ?.dataset.editorGroupId;
 }
 
+interface TabDropTarget {
+  groupId: string;
+  index: number;
+  indicator?: { left: number; top: number; height: number };
+}
+
+function tabDropTargetAtPoint(x: number, y: number, workspace: EditorWorkspace): TabDropTarget | undefined {
+  const element = document.elementFromPoint(x, y);
+  const groupElement = element?.closest<HTMLElement>("[data-editor-group-id]");
+  const groupId = groupElement?.dataset.editorGroupId;
+  const group = workspace.groups.find((candidate) => candidate.id === groupId);
+  if (!groupElement || !groupId || !group) return undefined;
+
+  const tabBar = groupElement.querySelector<HTMLElement>(".group-tabs");
+  const tabBarBounds = tabBar?.getBoundingClientRect();
+  if (!tabBar || !tabBarBounds || y < tabBarBounds.top || y > tabBarBounds.bottom) {
+    return { groupId, index: group.documentIds.length };
+  }
+
+  const tabs = [...tabBar.querySelectorAll<HTMLElement>(".group-tab")];
+  const index = tabs.findIndex((tab) => x < tab.getBoundingClientRect().left + tab.getBoundingClientRect().width / 2);
+  const insertionIndex = index < 0 ? tabs.length : index;
+  const indicatorLeft = insertionIndex < tabs.length
+    ? tabs[insertionIndex].getBoundingClientRect().left
+    : tabs.at(-1)?.getBoundingClientRect().right ?? tabBarBounds.left;
+  return {
+    groupId,
+    index: insertionIndex,
+    indicator: { left: indicatorLeft, top: tabBarBounds.top + 4, height: tabBarBounds.height - 8 },
+  };
+}
+
 function fileDropClientPoint(position: { x: number; y: number }): { x: number; y: number } {
   const scale = /Windows/i.test(navigator.userAgent) ? window.devicePixelRatio || 1 : 1;
   return { x: position.x / scale, y: position.y / scale };
@@ -231,8 +273,15 @@ export function App() {
   const [externalPath, setExternalPath] = useState<string>();
   const [pluginViews, setPluginViews] = useState<Map<string, PluginView>>(() => new Map());
   const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
-  const [dropTargetGroupId, setDropTargetGroupId] = useState<string>();
-  const [tabDragPreview, setTabDragPreview] = useState<{ name: string; x: number; y: number }>();
+  const [tabDropTarget, setTabDropTarget] = useState<TabDropTarget>();
+  const [tabDragPreview, setTabDragPreview] = useState<{
+    sourceGroupId: string;
+    documentId: string;
+    name: string;
+    x: number;
+    y: number;
+    width: number;
+  }>();
   const [fileDropTargetGroupId, setFileDropTargetGroupId] = useState<string>();
   const [runtimePlugins, setRuntimePlugins] = useState<RuntimePluginResult>({ directory: "", plugins: [], errors: [], revision: 0 });
   const [pluginExtensionRevision, setPluginExtensionRevision] = useState(0);
@@ -244,6 +293,9 @@ export function App() {
     name: string;
     startX: number;
     startY: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
     dragging: boolean;
   } | undefined>(undefined);
   const suppressTabClick = useRef(false);
@@ -253,6 +305,7 @@ export function App() {
   const pluginReloadTimer = useRef<number | undefined>(undefined);
   const sessionSaveTimer = useRef<number | undefined>(undefined);
   const sessionSaveErrorShown = useRef(false);
+  const overlayWasOpen = useRef(false);
   const pluginDocumentIds = useRef(new Map<string, string>());
   const pluginViewDocumentIds = useRef(new Map<string, string>());
   const documentListeners = useRef(new Set<(documents: readonly EditorDocument[]) => void>());
@@ -288,6 +341,14 @@ export function App() {
 
   const persistCurrentSession = useCallback(async () => {
     await saveWorkspaceSession(createWorkspaceSession(documentsRef.current, workspaceRef.current));
+  }, []);
+
+  const focusActiveEditor = useCallback(() => {
+    requestAnimationFrame(() => {
+      const group = getEditorGroup(workspaceRef.current);
+      if (!group.activeDocumentId) return;
+      editorViews.current.get(`${group.id}:${group.activeDocumentId}`)?.focus();
+    });
   }, []);
 
   const openCommandPalette = useCallback(() => {
@@ -849,12 +910,11 @@ export function App() {
   }, [externalPath, notify, updateDocument]);
 
   const restoreSnapshot = useCallback((snapshot: RecoverySnapshot) => {
-    const document: EditorDocument = {
+    const document = normalizeDocumentLanguage({
       ...snapshot,
       id: newId(),
-      languageSource: snapshot.languageSource ?? (snapshot.path ? "filename" : "auto"),
       dirty: true,
-    };
+    });
     addDocumentAndActivate(document);
     void deleteRecoverySnapshot(snapshot.id);
     setRecovery((current) => current.filter((item) => item.id !== snapshot.id));
@@ -880,6 +940,12 @@ export function App() {
   }, [preferences]);
 
   useEffect(() => {
+    const overlayOpen = commandMenu || newPluginOpen || gotoOpen;
+    if (overlayWasOpen.current && !overlayOpen) focusActiveEditor();
+    overlayWasOpen.current = overlayOpen;
+  }, [commandMenu, focusActiveEditor, gotoOpen, newPluginOpen]);
+
+  useEffect(() => {
     documentListeners.current.forEach((listener) => {
       try {
         listener(documents);
@@ -894,7 +960,7 @@ export function App() {
     void Promise.all([loadWorkspaceSession(), listRecoverySnapshots()]).then(async ([session, snapshots]) => {
       const restored = restoreWorkspaceSession(session);
       const restoredDocuments = restored
-        ? await Promise.all(restored.documents.map(async (document) => {
+        ? (await Promise.all(restored.documents.map(async (document) => {
           if (!document.path || document.dirty) return document;
           try {
             const file = await readFileAtPath(document.path, document.encoding);
@@ -908,7 +974,7 @@ export function App() {
           } catch {
             return document;
           }
-        }))
+        }))).map(normalizeDocumentLanguage)
         : undefined;
       if (cancelled) return;
 
@@ -1050,7 +1116,8 @@ export function App() {
     const clearDrag = () => {
       pointerDrag.current = undefined;
       setTabDragPreview(undefined);
-      setDropTargetGroupId(undefined);
+      setTabDropTarget(undefined);
+      document.body.classList.remove("tab-dragging");
     };
 
     const onPointerMove = (event: PointerEvent) => {
@@ -1060,17 +1127,44 @@ export function App() {
 
       drag.dragging = true;
       suppressTabClick.current = true;
-      setTabDragPreview({ name: drag.name, x: event.clientX + 14, y: event.clientY + 14 });
-      setDropTargetGroupId(editorGroupAtPoint(event.clientX, event.clientY));
+      document.body.classList.add("tab-dragging");
+      setTabDragPreview({
+        sourceGroupId: drag.groupId,
+        documentId: drag.documentId,
+        name: drag.name,
+        x: event.clientX - drag.offsetX,
+        y: event.clientY - drag.offsetY,
+        width: drag.width,
+      });
+      setTabDropTarget(tabDropTargetAtPoint(event.clientX, event.clientY, workspaceRef.current));
+
+      const tabBar = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(".group-tabs");
+      if (tabBar) {
+        const bounds = tabBar.getBoundingClientRect();
+        const direction = event.clientX < bounds.left + 28 ? -1 : event.clientX > bounds.right - 28 ? 1 : 0;
+        if (direction !== 0) tabBar.scrollBy({ left: direction * 18 });
+      }
       event.preventDefault();
     };
 
     const onPointerUp = (event: PointerEvent) => {
       const drag = pointerDrag.current;
       if (!drag) return;
-      const targetGroupId = drag.dragging ? editorGroupAtPoint(event.clientX, event.clientY) : undefined;
-      if (targetGroupId) {
-        setWorkspace((current) => moveDocumentToGroup(current, drag.groupId, targetGroupId, drag.documentId));
+      const target = drag.dragging
+        ? tabDropTargetAtPoint(event.clientX, event.clientY, workspaceRef.current)
+        : undefined;
+      if (target) {
+        setWorkspace((current) => {
+          const next = moveDocumentToGroup(
+            current,
+            drag.groupId,
+            target.groupId,
+            drag.documentId,
+            target.index,
+          );
+          workspaceRef.current = next;
+          return next;
+        });
       }
       const wasDragging = drag.dragging;
       clearDrag();
@@ -1234,7 +1328,7 @@ export function App() {
     const groupActiveDocument = groupDocuments.find((document) => document.id === group.activeDocumentId);
 
     return <section
-      className={`editor-group ${groupActiveDocument?.path ? "with-breadcrumb" : ""} ${group.id === workspace.activeGroupId ? "active-group" : ""} ${group.id === dropTargetGroupId ? "drop-target" : ""}`}
+      className={`editor-group ${groupActiveDocument?.path ? "with-breadcrumb" : ""} ${group.id === workspace.activeGroupId ? "active-group" : ""} ${group.id === tabDropTarget?.groupId ? "drop-target" : ""}`}
       key={group.id}
       data-editor-group-id={group.id}
       onMouseDown={() => {
@@ -1243,17 +1337,21 @@ export function App() {
     >
       <div className="group-tabs" role="tablist" aria-label="编辑器标签页">
         {groupDocuments.map((document) => <div
-          className={`group-tab ${document.id === group.activeDocumentId ? "active" : ""}`}
+          className={`group-tab ${document.id === group.activeDocumentId ? "active" : ""} ${tabDragPreview?.sourceGroupId === group.id && tabDragPreview.documentId === document.id ? "dragging" : ""}`}
           key={document.id}
           onContextMenu={(event) => showTabMenu(event, group.id, document.id)}
           onPointerDown={(event) => {
             if (event.button !== 0) return;
+            const bounds = event.currentTarget.getBoundingClientRect();
             pointerDrag.current = {
               groupId: group.id,
               documentId: document.id,
               name: document.name,
               startX: event.clientX,
               startY: event.clientY,
+              offsetX: event.clientX - bounds.left,
+              offsetY: event.clientY - bounds.top,
+              width: bounds.width,
               dragging: false,
             };
           }}
@@ -1338,7 +1436,7 @@ export function App() {
 
   return (
     <div className={`app-shell ${isTauri && navigator.userAgent.includes("Mac") ? "mac-titlebar" : ""}`}>
-      <header className="titlebar" data-tauri-drag-region onMouseDown={(event) => { if (event.button === 0) void startWindowDrag(); }}>
+      <header className="titlebar" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region><span className="brand-mark" data-tauri-drag-region>C</span><span data-tauri-drag-region>CHIPS</span></div>
         <div className="document-title" data-tauri-drag-region>{activeDocument.name}{activeDocument.dirty ? " •" : ""}</div>
         <div className="titlebar-spacer" data-tauri-drag-region />
@@ -1423,9 +1521,19 @@ export function App() {
         </main>
       </div>
 
+      {tabDropTarget?.indicator && <div
+        className="tab-drop-indicator"
+        style={{
+          left: tabDropTarget.indicator.left,
+          top: tabDropTarget.indicator.top,
+          height: tabDropTarget.indicator.height,
+        }}
+        aria-hidden="true"
+      />}
+
       {tabDragPreview && <div
         className="tab-drag-preview"
-        style={{ left: tabDragPreview.x, top: tabDragPreview.y }}
+        style={{ left: tabDragPreview.x, top: tabDragPreview.y, width: tabDragPreview.width }}
         aria-hidden="true"
       >{tabDragPreview.name}</div>}
 

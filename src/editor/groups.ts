@@ -168,13 +168,34 @@ export function moveDocumentToGroup(
   sourceGroupId: string,
   targetGroupId: string,
   documentId: string,
+  targetIndex?: number,
 ): EditorWorkspace {
-  if (sourceGroupId === targetGroupId) {
-    return activateDocumentInGroup(workspace, targetGroupId, documentId);
-  }
+  const targetBeforeMove = getEditorGroup(workspace, targetGroupId);
+  const requestedIndex = Math.max(0, Math.min(
+    targetIndex ?? targetBeforeMove.documentIds.length,
+    targetBeforeMove.documentIds.length,
+  ));
+  const removedBeforeTarget = targetBeforeMove.documentIds
+    .slice(0, requestedIndex)
+    .filter((id) => id === documentId)
+    .length;
+  const insertionIndex = requestedIndex - removedBeforeTarget;
+  const withoutSource = sourceGroupId === targetGroupId
+    ? workspace
+    : removeDocumentFromGroup(workspace, sourceGroupId, documentId);
+  const target = getEditorGroup(withoutSource, targetGroupId);
+  const documentIds = target.documentIds.filter((id) => id !== documentId);
+  documentIds.splice(Math.min(insertionIndex, documentIds.length), 0, documentId);
 
-  const withoutSource = removeDocumentFromGroup(workspace, sourceGroupId, documentId);
-  return activateDocumentInGroup(withoutSource, targetGroupId, documentId);
+  return {
+    ...withoutSource,
+    activeGroupId: targetGroupId,
+    groups: withoutSource.groups.map((group) => group.id === targetGroupId ? {
+      ...group,
+      documentIds,
+      activeDocumentId: documentId,
+    } : group),
+  };
 }
 
 export function documentViewCount(workspace: EditorWorkspace, documentId: string): number {

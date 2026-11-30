@@ -80,10 +80,6 @@ export async function createWindow(): Promise<void> {
   if (isTauri) await invoke("new_window");
 }
 
-export async function startWindowDrag(): Promise<void> {
-  if (isTauri) await getCurrentWindow().startDragging();
-}
-
 export async function onFileDragDrop(callback: (event: DragDropEvent) => void): Promise<UnlistenFn> {
   if (!isTauri) return () => undefined;
   return getCurrentWindow().onDragDropEvent((event) => callback(event.payload));

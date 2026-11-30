@@ -77,6 +77,7 @@ button { color: inherit; }
 .group-tab { min-width: 120px; max-width: 210px; display: flex; align-items: center; border-right: 1px solid #242b37; border-bottom: 2px solid transparent; background: #151a22; color: #737f91; user-select: none; touch-action: none; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
 .group-tab:hover { background: #191f29; color: #aeb9ca; }
 .group-tab.active { background: #11151d; border-bottom-color: #eab24e; color: #d6deea; }
+.group-tab.dragging { opacity: .24; }
 .group-tab-select { min-width: 0; flex: 1; align-self: stretch; display: flex; align-items: center; padding: 0 4px 0 12px; border: 0; background: transparent; color: inherit; font-size: 11px; text-align: left; cursor: grab; }
 .group-tab-select:active { cursor: grabbing; }
 .group-tab-select:focus-visible, .group-tab-close:focus-visible { position: relative; z-index: 1; outline: 1px solid #eab24f; outline-offset: -2px; }
@@ -95,7 +96,10 @@ button { color: inherit; }
 .editor-slot.active { visibility: visible; }
 .editor-surface { width: 100%; height: 100%; }
 
-.tab-drag-preview { position: fixed; z-index: 120; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 11px; border: 1px solid #dba647; border-radius: 6px; background: #202733ee; color: #e6ecf5; box-shadow: 0 10px 30px #05070bcc; font-size: 11px; pointer-events: none; }
+.tab-drag-preview { position: fixed; z-index: 120; max-width: 210px; height: 35px; display: flex; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 11px; border: 1px solid #dba647; border-radius: 6px; background: #202733ee; color: #e6ecf5; box-shadow: 0 10px 30px #05070bcc; font-size: 11px; pointer-events: none; }
+.tab-drop-indicator { position: fixed; z-index: 121; width: 3px; margin-left: -1px; border-radius: 2px; background: #f4bd54; box-shadow: 0 0 0 1px #11151d, 0 0 10px #eab24e88; pointer-events: none; }
+body.tab-dragging,
+body.tab-dragging * { cursor: grabbing !important; user-select: none !important; }
 .file-drop-overlay { position: absolute; z-index: 110; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; background: #111720e8; color: #edf2f8; pointer-events: none; }
 .file-drop-overlay strong { font-size: 15px; font-weight: 600; }
 .file-drop-overlay span { color: #9daabd; font-size: 11px; }

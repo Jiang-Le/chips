@@ -5,9 +5,9 @@ Chips 是一个基于 Tauri 2、CodeMirror 6、React 和 TypeScript 的桌面文
 ## 已实现
 
 - CodeMirror 原生光标、选区、双击选词、三击选行、Shift 扩选和多级撤销重做
-- `Cmd/Ctrl + 单击` 添加光标，`Cmd/Ctrl + D` 选择下一个相同内容，Alt 拖动列选择
+- `Cmd/Ctrl + 单击` 添加光标，`Cmd/Ctrl + Option/Alt + ↑/↓` 向上下行添加光标，`Cmd/Ctrl + D` 选择下一个相同内容，Alt 拖动列选择
 - 查找与替换、正则、大小写、全词、全部替换和匹配高亮
-- 自动换行、制表符转换、UTF-8、GB2312/GBK、Latin1 读写和编码切换
+- 自动换行、UTF-8、GB2312/GBK、Latin1 读写和编码切换
 - LF、CRLF 检测、显示和保存时统一
 - txt、Markdown、JSON、JavaScript/TypeScript、Python 高亮
 - 行号、当前行、括号匹配、自动配对、折叠、`Cmd/Ctrl + G` 跳行和文档大纲
