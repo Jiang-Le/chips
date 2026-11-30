@@ -101,7 +101,7 @@ export function EditorSurface(props: EditorSurfaceProps) {
       drawSelection(),
       dropCursor(),
       EditorState.allowMultipleSelections.of(true),
-      EditorView.clickAddsSelectionRange.of((event) => event.metaKey || event.ctrlKey),
+      EditorView.clickAddsSelectionRange.of((event) => event.altKey),
       indentUnit.of(" ".repeat(props.preferences.tabSize)),
       bracketMatching(),
       closeBrackets(),

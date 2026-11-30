@@ -77,6 +77,10 @@ import { createWorkspaceSession, restoreWorkspaceSession } from "./session";
 
 const PREFS_KEY = "chips.preferences.v1";
 const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
+const SIDEBAR_WIDTH_KEY = "chips.sidebar-width.v1";
+const DEFAULT_SIDEBAR_WIDTH = 240;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 480;
 const LANGUAGE_OPTIONS: Array<{ value: LanguageId; label: string }> = [
   { value: "text", label: "纯文本" },
   { value: "markdown", label: "Markdown" },
@@ -189,6 +193,11 @@ function wordCount(text: string): number {
   return latin + cjk;
 }
 
+function clampSidebarWidth(width: number): number {
+  const availableWidth = Math.max(MIN_SIDEBAR_WIDTH, window.innerWidth - 320);
+  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(width, MAX_SIDEBAR_WIDTH, availableWidth)));
+}
+
 function removeDocumentFromAllGroups(workspace: EditorWorkspace, documentId: string): EditorWorkspace {
   return workspace.groups.reduce((current, group) => {
     const currentGroup = current.groups.find((candidate) => candidate.id === group.id);
@@ -259,6 +268,11 @@ export function App() {
   const [loadingDirectories, setLoadingDirectories] = useState<Set<string>>(() => new Set());
   const [recovery, setRecovery] = useState<RecoverySnapshot[]>([]);
   const [sidebar, setSidebar] = useState<"files" | "outline" | "recovery" | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const storedWidth = storedJson<unknown>(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH);
+    return clampSidebarWidth(typeof storedWidth === "number" ? storedWidth : DEFAULT_SIDEBAR_WIDTH);
+  });
+  const [resizingSidebar, setResizingSidebar] = useState(false);
   const [gotoOpen, setGotoOpen] = useState(false);
   const [gotoLine, setGotoLine] = useState("");
   const [commandMenu, setCommandMenu] = useState(false);
@@ -298,6 +312,7 @@ export function App() {
     width: number;
     dragging: boolean;
   } | undefined>(undefined);
+  const sidebarResize = useRef<{ startX: number; startWidth: number } | undefined>(undefined);
   const suppressTabClick = useRef(false);
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
   const closingDocumentIds = useRef(new Set<string>());
@@ -558,6 +573,13 @@ export function App() {
 
   const toggleSidebar = useCallback((panel: "files" | "outline" | "recovery") => {
     setSidebar((current) => current === panel ? null : panel);
+  }, []);
+
+  const closeDirectory = useCallback(() => {
+    setOpenedDirectory(undefined);
+    setDirectoryEntries({});
+    setExpandedDirectories(new Set());
+    setLoadingDirectories(new Set());
   }, []);
 
   const pluginContext = useMemo<PluginContext>(() => ({
@@ -938,6 +960,39 @@ export function App() {
   useEffect(() => {
     localStorage.setItem(PREFS_KEY, JSON.stringify(preferences));
   }, [preferences]);
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_WIDTH_KEY, JSON.stringify(sidebarWidth));
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    const stopResize = () => {
+      if (!sidebarResize.current) return;
+      sidebarResize.current = undefined;
+      setResizingSidebar(false);
+      document.body.classList.remove("sidebar-resizing");
+    };
+    const resize = (event: PointerEvent) => {
+      const drag = sidebarResize.current;
+      if (!drag) return;
+      setSidebarWidth(clampSidebarWidth(drag.startWidth + event.clientX - drag.startX));
+      event.preventDefault();
+    };
+    window.addEventListener("pointermove", resize, { passive: false });
+    window.addEventListener("pointerup", stopResize);
+    window.addEventListener("pointercancel", stopResize);
+    window.addEventListener("blur", stopResize);
+    const fitSidebar = () => setSidebarWidth((current) => clampSidebarWidth(current));
+    window.addEventListener("resize", fitSidebar);
+    return () => {
+      document.body.classList.remove("sidebar-resizing");
+      window.removeEventListener("pointermove", resize);
+      window.removeEventListener("pointerup", stopResize);
+      window.removeEventListener("pointercancel", stopResize);
+      window.removeEventListener("blur", stopResize);
+      window.removeEventListener("resize", fitSidebar);
+    };
+  }, []);
 
   useEffect(() => {
     const overlayOpen = commandMenu || newPluginOpen || gotoOpen;
@@ -1361,7 +1416,23 @@ export function App() {
             role="tab"
             aria-selected={document.id === group.activeDocumentId}
             className="group-tab-select"
+            onPointerDown={(event) => {
+              if (event.button !== 1) return;
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onPointerUp={(event) => {
+              if (event.button !== 1) return;
+              event.preventDefault();
+              event.stopPropagation();
+              void closeDocument(group.id, document.id);
+            }}
             onClick={(event) => {
+              if (event.button !== 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                return;
+              }
               if (suppressTabClick.current) {
                 suppressTabClick.current = false;
                 event.preventDefault();
@@ -1442,7 +1513,10 @@ export function App() {
         <div className="titlebar-spacer" data-tauri-drag-region />
       </header>
 
-      <div className={`workbench ${sidebar ? "sidebar-open" : ""}`}>
+      <div
+        className={`workbench ${sidebar ? "sidebar-open" : ""} ${resizingSidebar ? "resizing-sidebar" : ""}`}
+        style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
+      >
         <nav className="activity-rail" aria-label="侧边栏">
           <button className={sidebar === "files" ? "active" : ""} onClick={() => toggleSidebar("files")} title="文件" aria-pressed={sidebar === "files"}>▱</button>
           <button className={sidebar === "outline" ? "active" : ""} onClick={() => toggleSidebar("outline")} title="文档大纲" aria-pressed={sidebar === "outline"}>☷</button>
@@ -1456,14 +1530,17 @@ export function App() {
             </div>
             <div className="file-sidebar-content">
               {openedDirectory && <section className="directory-section">
-                <button
-                  className="directory-root"
-                  title={openedDirectory.path}
-                  onClick={() => void toggleDirectory(openedDirectory.path)}
-                >
-                  <span>{expandedDirectories.has(openedDirectory.path) ? "⌄" : "›"}</span>
-                  <strong>{openedDirectory.name}</strong>
-                </button>
+                <div className="directory-root-row">
+                  <button
+                    className="directory-root"
+                    title={openedDirectory.path}
+                    onClick={() => void toggleDirectory(openedDirectory.path)}
+                  >
+                    <span>{expandedDirectories.has(openedDirectory.path) ? "⌄" : "›"}</span>
+                    <strong>{openedDirectory.name}</strong>
+                  </button>
+                  <button className="directory-close" title="关闭目录" aria-label={`关闭目录 ${openedDirectory.name}`} onClick={closeDirectory}>×</button>
+                </div>
                 {expandedDirectories.has(openedDirectory.path) && <div className="directory-tree">
                   {(directoryEntries[openedDirectory.path]?.length ?? 0) === 0
                     ? <div className="empty-state compact">目录为空</div>
@@ -1486,6 +1563,29 @@ export function App() {
               {recovery.map((item) => <button key={item.id} onClick={() => restoreSnapshot(item)}><strong>{item.name}</strong><small>{new Date(item.savedAt).toLocaleString()}</small></button>)}
             </div>
           </>}
+          {sidebar && <div
+            className="sidebar-resizer"
+            role="separator"
+            aria-label="调整侧边栏宽度"
+            aria-orientation="vertical"
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_SIDEBAR_WIDTH}
+            aria-valuenow={sidebarWidth}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              sidebarResize.current = { startX: event.clientX, startWidth: sidebarWidth };
+              setResizingSidebar(true);
+              document.body.classList.add("sidebar-resizing");
+              event.preventDefault();
+            }}
+            onDoubleClick={() => setSidebarWidth(clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH))}
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+              setSidebarWidth((current) => clampSidebarWidth(current + (event.key === "ArrowLeft" ? -10 : 10)));
+              event.preventDefault();
+            }}
+          />}
         </aside>
 
         <main className="main-pane">
