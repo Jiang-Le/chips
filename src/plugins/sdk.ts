@@ -30,6 +30,30 @@ export interface PluginEditorGroup {
 
 export interface PluginEditorOptions {
   readOnly?: boolean;
+  language?: LanguageId;
+}
+
+export interface PluginCommandResult {
+  command: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  succeeded: boolean;
+}
+
+export interface PluginTemporaryFile {
+  content: string;
+  suffix?: string;
+  placeholder?: string;
+}
+
+export type PluginViewPlacement = "right" | "bottom";
+
+export interface PluginViewOpenOptions {
+  documentId?: string;
+  placement?: PluginViewPlacement;
+  size?: string;
+  style?: Record<string, string>;
 }
 
 export interface PluginView {
@@ -56,7 +80,14 @@ export interface PluginContext {
   moveDocument(documentId: string, sourceGroupId: string, targetGroupId: string): void;
   refreshEditorExtensions(): void;
   onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
-  openView(view: PluginView): string;
+  saveDocument(documentId?: string): Promise<boolean>;
+  executeCommand(
+    program: string,
+    args?: readonly string[],
+    workingDirectory?: string,
+    temporaryFile?: PluginTemporaryFile,
+  ): Promise<PluginCommandResult>;
+  openView(view: PluginView, options?: PluginViewOpenOptions): string;
   closeView(key?: string): void;
   notify(message: string): void;
 }

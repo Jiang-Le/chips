@@ -1,6 +1,6 @@
 export type TextEncoding = "utf-8" | "gb2312" | "latin1";
 export type LineEnding = "LF" | "CRLF";
-export type LanguageId = "text" | "markdown" | "json" | "javascript" | "python";
+export type LanguageId = "text" | "markdown" | "json" | "javascript" | "python" | "go";
 export type LanguageSource = "auto" | "filename" | "manual";
 export type AppTheme = "system" | "dark" | "light";
 

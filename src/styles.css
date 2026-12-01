@@ -116,7 +116,20 @@ body.sidebar-resizing * { cursor: col-resize !important; user-select: none !impo
 .group-editor-stack { position: relative; min-width: 0; min-height: 0; }
 .editor-slot { position: absolute; inset: 0; min-width: 0; min-height: 0; visibility: hidden; }
 .editor-slot.active { visibility: visible; }
+.editor-slot.with-document-view { display: grid; }
+.editor-slot.document-view-bottom { grid-template-rows: minmax(0, 1fr) minmax(150px, var(--plugin-view-size, 40%)); }
+.editor-slot.document-view-right { grid-template-columns: minmax(0, 1fr) minmax(220px, var(--plugin-view-size, 40%)); }
+.document-editor-pane { min-width: 0; min-height: 0; overflow: hidden; }
 .editor-surface { width: 100%; height: 100%; }
+.document-plugin-view { min-width: 0; min-height: 0; display: grid; grid-template-rows: 32px minmax(0, 1fr); overflow: hidden; border-top: 1px solid #303949; background: #11161e; }
+.document-view-right .document-plugin-view { border-top: 0; border-left: 1px solid #303949; }
+.document-plugin-view > header { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 9px 0 11px; border-bottom: 1px solid #252d3a; background: #171d26; }
+.document-plugin-view > header > div { min-width: 0; display: flex; align-items: baseline; gap: 9px; }
+.document-plugin-view > header strong { flex: 0 0 auto; color: #cbd4e2; font-size: 11px; font-weight: 600; }
+.document-plugin-view > header span { overflow: hidden; color: #68758a; font: 9px "IBM Plex Mono"; text-overflow: ellipsis; white-space: nowrap; }
+.document-plugin-view > header button { width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #6f7b8f; font-size: 16px; cursor: pointer; }
+.document-plugin-view > header button:hover { background: #293241; color: #edf2f8; }
+.document-plugin-view-content { min-width: 0; min-height: 0; overflow: hidden; }
 
 .tab-drag-preview { position: fixed; z-index: 120; max-width: 210px; height: 35px; display: flex; align-items: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 11px; border: 1px solid #dba647; border-radius: 6px; background: #202733ee; color: #e6ecf5; box-shadow: 0 10px 30px #05070bcc; font-size: 11px; pointer-events: none; }
 .tab-drop-indicator { position: fixed; z-index: 121; width: 3px; margin-left: -1px; border-radius: 2px; background: #f4bd54; box-shadow: 0 0 0 1px #11151d, 0 0 10px #eab24e88; pointer-events: none; }
@@ -325,6 +338,9 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .app-shell[data-theme="light"] .group-tab.active { background: #ffffff; color: #253044; }
 .app-shell[data-theme="light"] .statusbar,
 .app-shell[data-theme="light"] .editor-breadcrumb { background: #f3f5f8; border-color: #d7dde6; color: #657185; }
+.app-shell[data-theme="light"] .document-plugin-view,
+.app-shell[data-theme="light"] .document-plugin-view > header { background: #f3f5f8; border-color: #d7dde6; }
+.app-shell[data-theme="light"] .document-plugin-view > header strong { color: #344155; }
 .app-shell[data-theme="light"] .modal-scrim { background: #4b556344; }
 .app-shell[data-theme="light"] .command-palette,
 .app-shell[data-theme="light"] .plugin-create-dialog,

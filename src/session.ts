@@ -14,7 +14,7 @@ export interface WorkspaceSession {
 
 const encodings = new Set<TextEncoding>(["utf-8", "gb2312", "latin1"]);
 const lineEndings = new Set<LineEnding>(["LF", "CRLF"]);
-const languages = new Set<LanguageId>(["text", "markdown", "json", "javascript", "python"]);
+const languages = new Set<LanguageId>(["text", "markdown", "json", "javascript", "python", "go"]);
 const languageSources = new Set<LanguageSource>(["auto", "filename", "manual"]);
 
 function record(value: unknown): Record<string, unknown> | undefined {

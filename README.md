@@ -9,7 +9,7 @@ Chips 是一个基于 Tauri 2、CodeMirror 6、React 和 TypeScript 的桌面文
 - 查找与替换、正则、大小写、全词、全部替换和匹配高亮
 - 自动换行、UTF-8、GB2312/GBK、Latin1 读写和编码切换
 - LF、CRLF 检测、显示和保存时统一
-- txt、Markdown、JSON、JavaScript/TypeScript、Python 高亮
+- txt、Markdown、JSON、JavaScript/TypeScript、Python、Go 识别与高亮
 - 行号、当前行、括号匹配、自动配对、折叠、`Cmd/Ctrl + G` 跳行和文档大纲
 - 任意扩展名文本文件、目录树浏览、拖放打开文件或目录、编辑器组面包屑和系统文件对话框
 - 多标签页、多窗口、标签页拖拽与编辑器组拆分，支持 `Ctrl + Tab` / `Ctrl + Shift + Tab` 切换标签页和 `Cmd/Ctrl + Shift + T` 恢复已关闭标签页
@@ -17,6 +17,7 @@ Chips 是一个基于 Tauri 2、CodeMirror 6、React 和 TypeScript 的桌面文
 - 原子文件写入和目录级原生文件监听
 - 双栏文本差异视图
 - 动态 TypeScript 插件 SDK、热加载、插件命令和 CodeMirror Extension 注入点
+- 当前文件运行插件，支持 Python、Node.js 和 Go，并在源文件标签页内显示只读输出
 
 系统剪切、复制和粘贴由 WebView 与 CodeMirror 接入系统剪贴板。系统剪贴板历史没有统一的跨平台 API，当前版本没有读取各平台的历史记录。
 
@@ -75,7 +76,9 @@ export default definePlugin({
 });
 ```
 
-插件上下文提供当前文档、全部标签页、对应的 `EditorView`、只读虚拟文档、编辑器组拆分与标签移动、文档事务更新、自定义标签页和通知接口。文本比较由动态 TypeScript 插件在单个标签中挂载左右两个只读 CodeMirror 视图，插件自行计算差异并生成行级和字符级装饰。
+插件上下文提供当前文档、全部标签页、对应的 `EditorView`、只读虚拟文档、编辑器组拆分与标签移动、文档事务更新、文件运行、文档内附属视图、自定义标签页和通知接口。文本比较由动态 TypeScript 插件在单个标签中挂载左右两个只读 CodeMirror 视图，插件自行计算差异并生成行级和字符级装饰。
+
+文件运行插件负责识别文件类型、选择 Python、Node.js 或 Go、保存已有文件和组织输出视图。未命名文档通过临时源码文件执行。Rust 原生层只通过 `executeCommand` 提供程序、参数、工作目录和临时文件分离的通用命令执行能力。
 
 运行时插件可以使用 `@chips/plugin` 提供的类型和 `definePlugin`。当前加载器不会解析其他 npm 包的运行时导入。需要第三方库时，可以把依赖打包进单个 `.js` 或 `.mjs` 插件文件。
 

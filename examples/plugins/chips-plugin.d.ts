@@ -23,7 +23,7 @@ declare module "@chips/plugin" {
     content: string;
     encoding: "utf-8" | "gb2312" | "latin1";
     lineEnding: "LF" | "CRLF";
-    language: "text" | "markdown" | "json" | "javascript" | "python";
+    language: "text" | "markdown" | "json" | "javascript" | "python" | "go";
     dirty: boolean;
     readOnly?: boolean;
     pluginViewKey?: string;
@@ -34,7 +34,7 @@ declare module "@chips/plugin" {
     key: string;
     name: string;
     content: string;
-    language?: "text" | "markdown" | "json" | "javascript" | "python";
+    language?: "text" | "markdown" | "json" | "javascript" | "python" | "go";
     readOnly?: boolean;
   }
 
@@ -48,6 +48,30 @@ declare module "@chips/plugin" {
 
   export interface PluginEditorOptions {
     readOnly?: boolean;
+    language?: "text" | "markdown" | "json" | "javascript" | "python" | "go";
+  }
+
+  export interface PluginCommandResult {
+    command: string;
+    stdout: string;
+    stderr: string;
+    exitCode: number | null;
+    succeeded: boolean;
+  }
+
+  export interface PluginTemporaryFile {
+    content: string;
+    suffix?: string;
+    placeholder?: string;
+  }
+
+  export type PluginViewPlacement = "right" | "bottom";
+
+  export interface PluginViewOpenOptions {
+    documentId?: string;
+    placement?: PluginViewPlacement;
+    size?: string;
+    style?: Record<string, string>;
   }
 
   export interface PluginView {
@@ -74,7 +98,14 @@ declare module "@chips/plugin" {
     moveDocument(documentId: string, sourceGroupId: string, targetGroupId: string): void;
     refreshEditorExtensions(): void;
     onDocumentsChanged(listener: (documents: readonly EditorDocument[]) => void): () => void;
-    openView(view: PluginView): string;
+    saveDocument(documentId?: string): Promise<boolean>;
+    executeCommand(
+      program: string,
+      args?: readonly string[],
+      workingDirectory?: string,
+      temporaryFile?: PluginTemporaryFile,
+    ): Promise<PluginCommandResult>;
+    openView(view: PluginView, options?: PluginViewOpenOptions): string;
     closeView(key?: string): void;
     notify(message: string): void;
   }

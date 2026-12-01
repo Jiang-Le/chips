@@ -3,6 +3,7 @@ import { javascript } from "@codemirror/lang-javascript";
 import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
+import { go } from "@codemirror/lang-go";
 import type { LanguageId, OutlineItem } from "../types";
 import { plainTextSyntaxHighlighting } from "./plainText";
 
@@ -21,6 +22,7 @@ const extensionLanguage: Record<string, LanguageId> = {
   tsx: "javascript",
   py: "python",
   pyw: "python",
+  go: "go",
 };
 
 export function languageFromName(name: string): LanguageId {
@@ -49,7 +51,14 @@ export function inferLanguageFromContent(content: string): LanguageId {
     markdown: 0,
     javascript: 0,
     python: 0,
+    go: 0,
   };
+
+  scores.go += matches(sample, /^\s*package\s+[A-Za-z_]\w*\s*$/gm) * 6;
+  scores.go += matches(sample, /^\s*func\s+(?:\([^)]*\)\s*)?[A-Za-z_]\w*\s*\(/gm) * 5;
+  scores.go += matches(sample, /^\s*import\s*(?:\(|["`])/gm) * 4;
+  scores.go += matches(sample, /^\s*type\s+[A-Za-z_]\w*\s+(?:struct|interface)\s*\{/gm) * 5;
+  scores.go += matches(sample, /\b(?:fmt\.(?:Print|Printf|Println)|go\s+func|defer\s+\w+|:=)/g) * 3;
 
   if (/^#!.*\b(?:python|python3)\b/m.test(sample)) scores.python += 10;
   scores.python += matches(sample, /^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(/gm) * 5;
@@ -87,6 +96,8 @@ export function languageExtension(language: LanguageId): Extension {
       return javascript({ typescript: true, jsx: true });
     case "python":
       return python();
+    case "go":
+      return go();
     default:
       return plainTextSyntaxHighlighting;
   }
@@ -113,6 +124,13 @@ export function buildOutline(content: string, language: LanguageId): OutlineItem
     if (language === "python") {
       const match = /^(\s*)(?:async\s+)?(def|class)\s+([\w_]+)/.exec(line);
       if (match) items.push({ label: match[3], detail: match[2] === "class" ? "类" : "函数", line: index + 1, level: Math.floor(match[1].length / 4) + 1 });
+      return;
+    }
+
+    if (language === "go") {
+      const match = /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/.exec(line)
+        ?? /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/.exec(line);
+      if (match) items.push({ label: match[1], detail: line.trimStart().startsWith("type ") ? "类型" : "函数", line: index + 1, level: 1 });
       return;
     }
 

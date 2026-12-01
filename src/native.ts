@@ -55,6 +55,35 @@ export async function fileExists(path: string): Promise<boolean> {
   return invoke<boolean>("file_exists", { path });
 }
 
+export interface CommandExecutionResult {
+  command: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  succeeded: boolean;
+}
+
+export interface TemporaryFileRequest {
+  content: string;
+  suffix?: string;
+  placeholder?: string;
+}
+
+export async function executeCommand(
+  program: string,
+  arguments_: readonly string[] = [],
+  workingDirectory?: string,
+  temporaryFile?: TemporaryFileRequest,
+): Promise<CommandExecutionResult> {
+  if (!isTauri) throw new Error("请在 Tauri 桌面窗口中执行命令");
+  return invoke<CommandExecutionResult>("execute_command", {
+    program,
+    arguments: [...arguments_],
+    workingDirectory,
+    temporaryFile,
+  });
+}
+
 export async function saveDocumentFile(document: EditorDocument, saveAs = false): Promise<{ path: string; modifiedMillis: number }> {
   if (!isTauri) throw new Error("请在 Tauri 桌面窗口中保存文件");
   let path = document.path;

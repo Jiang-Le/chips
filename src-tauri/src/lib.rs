@@ -4,9 +4,10 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fs,
+    env, fs,
     io::Write,
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
         Mutex,
@@ -40,6 +41,24 @@ struct NativeTextFile {
     encoding: String,
     line_ending: String,
     modified_millis: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CommandExecutionResult {
+    command: String,
+    stdout: String,
+    stderr: String,
+    exit_code: Option<i32>,
+    succeeded: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TemporaryFileRequest {
+    content: String,
+    suffix: Option<String>,
+    placeholder: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -207,6 +226,125 @@ fn read_text_file(
 #[tauri::command]
 fn file_exists(path: String) -> bool {
     Path::new(&path).is_file()
+}
+
+fn executable_path() -> Result<std::ffi::OsString, String> {
+    let mut executable_paths = env::var_os("PATH")
+        .map(|value| env::split_paths(&value).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for path in [
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/local/go/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+    ] {
+        if !executable_paths.contains(&path) {
+            executable_paths.push(path);
+        }
+    }
+    if let Some(home) = env::var_os("HOME") {
+        for path in [
+            PathBuf::from(&home).join(".local/bin"),
+            PathBuf::from(home).join("go/bin"),
+        ] {
+            if !executable_paths.contains(&path) {
+                executable_paths.push(path);
+            }
+        }
+    }
+    env::join_paths(executable_paths).map_err(|error| format!("无法构造运行环境 PATH: {error}"))
+}
+
+fn execute_command_process(
+    program: String,
+    mut arguments: Vec<String>,
+    working_directory: Option<String>,
+    temporary_file: Option<TemporaryFileRequest>,
+) -> Result<CommandExecutionResult, String> {
+    if program.trim().is_empty() {
+        return Err("执行程序不能为空".to_string());
+    }
+    let working_directory = match working_directory {
+        Some(path) => PathBuf::from(path),
+        None => env::current_dir().map_err(|error| format!("无法读取当前目录: {error}"))?,
+    };
+    if !working_directory.is_dir() {
+        return Err("命令工作目录不存在".to_string());
+    }
+    let mut temporary_file_handle = None;
+    if let Some(request) = temporary_file {
+        let suffix = request.suffix.unwrap_or_default();
+        if suffix.len() > 20
+            || suffix
+                .chars()
+                .any(|character| !(character.is_ascii_alphanumeric() || ".-_".contains(character)))
+        {
+            return Err("临时文件扩展名无效".to_string());
+        }
+        let placeholder = request
+            .placeholder
+            .unwrap_or_else(|| "{tempFile}".to_string());
+        if placeholder.is_empty()
+            || !arguments
+                .iter()
+                .any(|argument| argument.contains(&placeholder))
+        {
+            return Err("命令参数中缺少临时文件占位符".to_string());
+        }
+        let mut file = tempfile::Builder::new()
+            .prefix("chips-run-")
+            .suffix(&suffix)
+            .tempfile()
+            .map_err(|error| format!("无法创建临时文件: {error}"))?;
+        file.write_all(request.content.as_bytes())
+            .and_then(|_| file.flush())
+            .map_err(|error| format!("无法写入临时文件: {error}"))?;
+        let path = file.path().to_string_lossy().into_owned();
+        arguments = arguments
+            .into_iter()
+            .map(|argument| argument.replace(&placeholder, &path))
+            .collect();
+        temporary_file_handle = Some(file);
+    }
+    let output = Command::new(&program)
+        .args(&arguments)
+        .current_dir(&working_directory)
+        .env("PATH", executable_path()?)
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!("找不到命令: {program}")
+            } else {
+                format!("无法启动 {program}: {error}")
+            }
+        })?;
+    drop(temporary_file_handle);
+    let display_command = std::iter::once(program.to_string())
+        .chain(arguments.iter().map(|argument| format!("{argument:?}")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Ok(CommandExecutionResult {
+        command: display_command,
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        exit_code: output.status.code(),
+        succeeded: output.status.success(),
+    })
+}
+
+#[tauri::command]
+async fn execute_command(
+    program: String,
+    arguments: Vec<String>,
+    working_directory: Option<String>,
+    temporary_file: Option<TemporaryFileRequest>,
+) -> Result<CommandExecutionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_command_process(program, arguments, working_directory, temporary_file)
+    })
+    .await
+    .map_err(|error| format!("命令任务失败: {error}"))?
 }
 
 #[tauri::command]
@@ -430,6 +568,38 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
             include_str!("../../examples/plugins/document-format/index.ts"),
         )
         .map_err(|error| format!("无法创建文档格式化插件: {error}"))?;
+    }
+
+    let runner_directory = directory.join("file-runner");
+    let disabled_runner_directory = directory.join("file-runner.disabled");
+    let runner = runner_directory.join("index.ts");
+    let disabled_runner = disabled_runner_directory.join("index.ts");
+    let runner_source = include_str!("../../examples/plugins/file-runner/index.ts");
+    if !runner.exists() && !disabled_runner.exists() {
+        fs::create_dir_all(&runner_directory)
+            .map_err(|error| format!("无法创建文件运行插件目录: {error}"))?;
+        fs::write(&runner, runner_source)
+            .map_err(|error| format!("无法创建文件运行插件: {error}"))?;
+    } else if runner.exists() {
+        let current = fs::read_to_string(&runner)
+            .map_err(|error| format!("无法读取文件运行插件: {error}"))?;
+        let previous_view_api = current.contains("context.runDocument(")
+            || current.contains("context.openDocumentView(");
+        let missing_unnamed_support =
+            current.contains("context.executeCommand(") && !current.contains("temporaryFile");
+        if previous_view_api || missing_unnamed_support {
+            let backup = runner_directory.join(if previous_view_api {
+                "index.before-open-view-api.ts"
+            } else {
+                "index.before-unnamed-runner.ts"
+            });
+            if !backup.exists() {
+                fs::write(&backup, &current)
+                    .map_err(|error| format!("无法备份旧文件运行插件: {error}"))?;
+            }
+            fs::write(&runner, runner_source)
+                .map_err(|error| format!("无法更新文件运行插件: {error}"))?;
+        }
     }
     Ok(directory)
 }
@@ -1037,6 +1207,13 @@ pub fn run() {
                 true,
                 None::<&str>,
             )?;
+            let run_current_file = MenuItem::with_id(
+                handle,
+                "run_current_file",
+                "运行当前文件",
+                true,
+                None::<&str>,
+            )?;
             let plugin_commands = MenuItem::with_id(
                 handle,
                 "plugin_commands",
@@ -1056,7 +1233,12 @@ pub fn run() {
                 None::<&str>,
             )?;
             let extension_menu = SubmenuBuilder::new(handle, "扩展")
-                .items(&[&format_document, &compare_document, &plugin_commands])
+                .items(&[
+                    &format_document,
+                    &compare_document,
+                    &run_current_file,
+                    &plugin_commands,
+                ])
                 .separator()
                 .items(&[&create_plugin, &reload_plugins, &open_plugin_directory])
                 .build()?;
@@ -1104,6 +1286,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_text_file,
             file_exists,
+            execute_command,
             read_directory,
             write_text_file,
             watch_file,
@@ -1175,6 +1358,33 @@ mod tests {
         assert!(!file_exists(
             temporary.path().to_string_lossy().into_owned()
         ));
+    }
+
+    #[test]
+    fn executes_commands_without_a_shell() {
+        let result = execute_command_process(
+            "/usr/bin/printf".to_string(),
+            vec!["COMMAND_OK".to_string()],
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(result.succeeded);
+        assert_eq!(result.stdout, "COMMAND_OK");
+        assert_eq!(result.exit_code, Some(0));
+        assert!(execute_command_process("".to_string(), Vec::new(), None, None).is_err());
+        let temporary = execute_command_process(
+            "/bin/cat".to_string(),
+            vec!["{tempFile}".to_string()],
+            None,
+            Some(TemporaryFileRequest {
+                content: "TEMPORARY_SOURCE_OK".to_string(),
+                suffix: Some(".txt".to_string()),
+                placeholder: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(temporary.stdout, "TEMPORARY_SOURCE_OK");
     }
 
     #[test]

@@ -98,8 +98,10 @@ interface ChipsPlugin {
 - \`moveDocument(documentId, sourceGroupId, targetGroupId)\` 在编辑器组之间移动标签页。
 - \`refreshEditorExtensions()\` 在插件装饰状态改变后重新加载 CodeMirror 扩展。
 - \`onDocumentsChanged(listener)\` 监听打开文档及内容变化，并返回取消监听函数。
-- \`openView({ key, title, subtitle?, mount })\` 打开插件自定义标签页并返回文档 ID。
-- \`closeView(key?)\` 关闭指定或当前插件标签页。
+- \`saveDocument(documentId?)\` 保存指定或当前文档。
+- \`executeCommand(program, arguments?, workingDirectory?, temporaryFile?)\` 直接执行程序并返回标准输出、错误输出和退出码，不经过 Shell。temporaryFile 会创建临时源码并替换参数中的 \`{tempFile}\` 占位符。
+- \`openView(view, options?)\` 打开插件视图。省略 options 时创建独立标签页；传入 documentId 后嵌入源文档标签页，可通过 placement、size 和 style 控制位置与样式。
+- \`closeView(key?)\` 关闭指定或当前插件视图，包括独立标签页和文档内嵌视图。
 - \`notify(message)\` 显示应用内通知。
 
 ## 打开虚拟文档
@@ -117,7 +119,7 @@ run(context) {
 
 ## 自定义标签页
 
-\`openView\` 创建一个普通编辑器标签，标签可以关闭、拖拽或拆分到其他编辑器组。插件可以在标签内容中挂载原生 DOM、Canvas、CodeMirror 或其他前端组件，自行决定数据处理和视觉呈现。\`mount\` 返回的函数会在对应视图卸载时执行。
+\`openView\` 默认创建一个普通编辑器标签，标签可以关闭、拖拽或拆分到其他编辑器组。传入 \`{ documentId, placement: "right" | "bottom", size?, style? }\` 时，视图会嵌入对应文档标签页。插件可以在视图中挂载原生 DOM、Canvas、CodeMirror 或其他前端组件。\`mount\` 返回的函数会在对应视图卸载时执行。
 
 \`\`\`ts
 run(context) {
