@@ -6,6 +6,7 @@ export default definePlugin({
   commands: [{
     id: "uppercase-selections",
     label: "选中内容转为大写",
+    contextMenu: true,
     isEnabled(context) {
       return Boolean(context.getEditorView()?.state.selection.ranges.some((range) => !range.empty));
     },

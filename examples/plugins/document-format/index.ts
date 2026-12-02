@@ -6,6 +6,7 @@ export default definePlugin({
   commands: [{
     id: "format-document",
     label: "格式化文档",
+    contextMenu: true,
     isEnabled(context) {
       return !context.getActiveDocument().readOnly;
     },

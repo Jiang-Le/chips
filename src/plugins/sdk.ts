@@ -95,6 +95,8 @@ export interface PluginContext {
 export interface EditorCommand {
   id: string;
   label: string;
+  /** 是否默认注册到编辑器右键菜单，可在设置中调整。 */
+  contextMenu?: boolean;
   isEnabled?: (context: PluginContext) => boolean;
   run(context: PluginContext): void | Promise<void>;
 }

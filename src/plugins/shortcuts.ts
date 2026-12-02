@@ -1,4 +1,5 @@
 export type CommandShortcutOverrides = Record<string, string | null>;
+export type CommandContextMenuOverrides = Record<string, boolean>;
 
 export interface ShortcutCommandDefinition {
   key: string;
@@ -135,4 +136,14 @@ export function effectiveCommandShortcut(
     return canonicalizeShortcut(overrides[command.key] ?? undefined);
   }
   return canonicalizeShortcut(command.defaultShortcut);
+}
+
+export function effectiveCommandContextMenu(
+  command: Pick<ShortcutCommandDefinition, "key"> & { contextMenu?: boolean },
+  overrides: CommandContextMenuOverrides,
+): boolean {
+  if (Object.prototype.hasOwnProperty.call(overrides, command.key)) {
+    return overrides[command.key];
+  }
+  return command.contextMenu === true;
 }

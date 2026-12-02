@@ -102,6 +102,7 @@ export default definePlugin({
   commands: [{
     id: "run-current-file",
     label: "运行当前文件",
+    contextMenu: true,
     isEnabled(context) {
       const document = context.getActiveDocument();
       if (document.readOnly || !["python", "javascript", "go"].includes(document.language)) return false;

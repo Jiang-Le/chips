@@ -50,7 +50,7 @@ plugins/
     index.ts
 ```
 
-使用 `Cmd/Ctrl + Shift + P` 打开扩展命令面板。上下键移动选择，输入编号定位命令，Enter 执行，`Cmd/Ctrl + F` 搜索。应用功能和插件命令的快捷键统一在“设置 → 快捷键”中绑定，Delete 清除绑定，Esc 取消录入。
+使用 `Cmd/Ctrl + Shift + P` 打开扩展命令面板。上下键移动选择，输入编号定位命令，Enter 执行，`Cmd/Ctrl + F` 搜索。应用功能和插件命令的快捷键统一在“设置 → 快捷方式 → 快捷键”中绑定，Delete 清除绑定，Esc 取消录入。插件命令可以通过 `contextMenu: true` 注册到编辑器右键菜单，并在“设置 → 快捷方式 → 右键菜单”中管理。
 
 ```ts
 import { definePlugin } from "../sdk";

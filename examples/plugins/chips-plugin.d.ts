@@ -116,6 +116,7 @@ declare module "@chips/plugin" {
     commands?: Array<{
       id: string;
       label: string;
+      contextMenu?: boolean;
       isEnabled?: (context: PluginContext) => boolean;
       run(context: PluginContext): void | Promise<void>;
     }>;

@@ -146,7 +146,20 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .tab-context-menu kbd { color: #788599; font: 12px "IBM Plex Mono", monospace; }
 .tab-context-menu button:hover kbd,
 .tab-context-menu button:focus-visible kbd { color: #4d3a18; }
+.tab-context-menu button small { overflow: hidden; color: #788599; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.tab-context-menu button:hover small,
+.tab-context-menu button:focus-visible small { color: #4d3a18; }
+.tab-context-menu button:disabled { opacity: .4; cursor: default; }
+.context-menu-separator { height: 1px; margin: 4px 2px; background: #465163; }
 
+.editor-context-menu { position: fixed; z-index: 111; width: 250px; display: grid; gap: 2px; max-height: 360px; overflow: auto; padding: 5px; border: 1px solid #465163; border-radius: 8px; background: #202733; box-shadow: 0 16px 48px #05070bcc; }
+.editor-context-menu button { width: 100%; min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; border-radius: 5px; background: transparent; padding: 0 9px; color: #d5ddea; font-size: 12px; text-align: left; cursor: pointer; }
+.editor-context-menu button:hover,
+.editor-context-menu button:focus-visible { outline: 0; background: #dba647; color: #17130d; }
+.editor-context-menu button small { overflow: hidden; color: #788599; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.editor-context-menu button:hover small,
+.editor-context-menu button:focus-visible small { color: #4d3a18; }
+.editor-context-menu button:disabled { opacity: .4; cursor: default; }
 .statusbar { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-top: 1px solid #252c38; background: #151a22; color: #697589; font: 10px "IBM Plex Mono", monospace; }
 .statusbar > div { display: flex; align-items: center; gap: 13px; }
 .statusbar select { border: 0; outline: 0; background: transparent; color: #778499; font: inherit; cursor: pointer; }
@@ -260,6 +273,11 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .settings-shortcut-row button { min-width: 82px; border: 1px solid #3d495c; border-radius: 6px; background: #202734; padding: 6px 8px; color: #aeb9ca; font: 10px "IBM Plex Mono"; cursor: pointer; }
 .settings-shortcut-row button.capturing { border-color: #eab24e; color: #eab24e; }
 .settings-shortcut-row button:disabled { opacity: .35; cursor: default; }
+.settings-shortcut-tabs { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid #2b3442; }
+.settings-shortcut-tabs button { border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 7px 10px 8px; color: #778399; font-size: 11px; cursor: pointer; }
+.settings-shortcut-tabs button:hover { color: #d6deea; }
+.settings-shortcut-tabs button.active { border-bottom-color: #eab24e; color: #eab24e; }
+.settings-context-menu-row input[type="checkbox"] { width: 17px; height: 17px; accent-color: #eab24e; }
 .settings-capture-help { color: #8d754a; font-size: 10px; }
 .settings-empty { padding: 30px; color: #647187; text-align: center; }
 
@@ -346,7 +364,10 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .app-shell[data-theme="light"] .plugin-create-dialog,
 .app-shell[data-theme="light"] .goto-dialog,
 .app-shell[data-theme="light"] .settings-panel,
-.app-shell[data-theme="light"] .tab-context-menu { background: #ffffff; border-color: #cfd6e1; color: #253044; }
+.app-shell[data-theme="light"] .tab-context-menu,
+.app-shell[data-theme="light"] .editor-context-menu { background: #ffffff; border-color: #cfd6e1; color: #253044; }
+.app-shell[data-theme="light"] .editor-context-menu button { color: #344155; }
+.app-shell[data-theme="light"] .editor-context-menu button small { color: #738096; }
 .app-shell[data-theme="light"] .settings-header,
 .app-shell[data-theme="light"] .settings-navigation,
 .app-shell[data-theme="light"] .settings-row,

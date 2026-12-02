@@ -1,23 +1,29 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import {
+  effectiveCommandContextMenu,
   effectiveCommandShortcut,
   formatShortcut,
   isSafeCommandShortcut,
   shortcutFromKeyboardEvent,
   type CommandShortcutOverrides,
+  type CommandContextMenuOverrides,
   type ShortcutCommandDefinition,
 } from "../plugins/shortcuts";
 import type { AppTheme, EditorPreferences } from "../types";
 
 type SettingsSection = "appearance" | "editor" | "shortcuts";
+type ShortcutPane = "keyboard" | "context-menu";
 
 interface SettingsPanelProps {
   preferences: EditorPreferences;
   commands: ShortcutCommandDefinition[];
   shortcutOverrides: CommandShortcutOverrides;
+  contextMenuCommands: Array<ShortcutCommandDefinition & { contextMenu?: boolean }>;
+  contextMenuOverrides: CommandContextMenuOverrides;
   onChangePreferences(update: Partial<EditorPreferences>): void;
   onBindShortcut(commandKey: string, shortcut: string | null): boolean;
   onResetShortcut(commandKey: string): void;
+  onToggleContextMenu(commandKey: string, enabled: boolean): void;
   onMessage(message: string): void;
   onClose(): void;
 }
@@ -25,12 +31,13 @@ interface SettingsPanelProps {
 const sections: Array<{ id: SettingsSection; label: string; detail: string }> = [
   { id: "appearance", label: "应用", detail: "外观与界面" },
   { id: "editor", label: "编辑器", detail: "文本与编辑体验" },
-  { id: "shortcuts", label: "快捷键", detail: "全部命令绑定" },
+  { id: "shortcuts", label: "快捷方式", detail: "快捷键与右键菜单" },
 ];
 
 export function SettingsPanel(props: SettingsPanelProps) {
   const [section, setSection] = useState<SettingsSection>("appearance");
   const [shortcutQuery, setShortcutQuery] = useState("");
+  const [shortcutPane, setShortcutPane] = useState<ShortcutPane>("keyboard");
   const [capturingCommandKey, setCapturingCommandKey] = useState<string>();
   const panelRef = useRef<HTMLElement>(null);
 
@@ -162,7 +169,12 @@ export function SettingsPanel(props: SettingsPanelProps) {
         </>}
 
         {section === "shortcuts" && <>
-          <div className="settings-section-heading"><h2>快捷键绑定</h2><p>为 Chips 功能和插件命令设置快捷键。</p></div>
+          <div className="settings-section-heading"><h2>快捷方式</h2><p>管理快捷键和编辑器右键菜单中的插件命令。</p></div>
+          <div className="settings-shortcut-tabs" role="tablist" aria-label="快捷方式类型">
+            <button type="button" role="tab" aria-selected={shortcutPane === "keyboard"} className={shortcutPane === "keyboard" ? "active" : ""} onClick={() => setShortcutPane("keyboard")}>快捷键</button>
+            <button type="button" role="tab" aria-selected={shortcutPane === "context-menu"} className={shortcutPane === "context-menu" ? "active" : ""} onClick={() => setShortcutPane("context-menu")}>右键菜单</button>
+          </div>
+          {shortcutPane === "keyboard" && <>
           <input
             className="settings-shortcut-search"
             value={shortcutQuery}
@@ -190,6 +202,33 @@ export function SettingsPanel(props: SettingsPanelProps) {
             })}
           </div>
           {capturingCommandKey && <p className="settings-capture-help">按 Delete 清除绑定，按 Esc 取消录入</p>}
+          </>}
+          {shortcutPane === "context-menu" && <>
+            <input
+              className="settings-shortcut-search"
+              value={shortcutQuery}
+              onChange={(event) => setShortcutQuery(event.target.value)}
+              placeholder="搜索插件命令或来源"
+              aria-label="搜索右键菜单命令"
+            />
+            <div className="settings-shortcut-list">
+              {props.contextMenuCommands.length === 0 && <div className="settings-empty">没有可注册的插件命令</div>}
+              {props.contextMenuCommands
+                .filter((entry) => {
+                  const needle = shortcutQuery.trim().toLocaleLowerCase();
+                  return !needle || [entry.label, entry.source, entry.key].some((value) => value.toLocaleLowerCase().includes(needle));
+                })
+                .map((entry) => <label className="settings-shortcut-row settings-context-menu-row" key={entry.key}>
+                  <span><strong>{entry.label}</strong><small>{entry.source}</small></span>
+                  <input
+                    type="checkbox"
+                    checked={effectiveCommandContextMenu(entry, props.contextMenuOverrides)}
+                    onChange={(event) => props.onToggleContextMenu(entry.key, event.target.checked)}
+                    aria-label={`将${entry.label}加入右键菜单`}
+                  />
+                </label>)}
+            </div>
+          </>}
         </>}
       </div>
     </div>

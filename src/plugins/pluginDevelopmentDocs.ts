@@ -53,6 +53,7 @@ interface ChipsPlugin {
 - \`id\` 是插件的全局唯一标识。
 - \`name\` 会显示在扩展命令面板的命令来源中。
 - \`commands\` 注册可执行命令。
+- 命令的 \`contextMenu: true\` 会将它默认注册到编辑器右键菜单。
 - \`editorExtensions\` 为匹配的文档返回 CodeMirror 6 扩展。
 - \`activate\` 在插件启用时执行。返回的函数会在插件卸载或重新加载时执行。
 
@@ -62,6 +63,7 @@ interface ChipsPlugin {
 {
   id: "uppercase",
   label: "选中内容转为大写",
+  contextMenu: true,
   isEnabled(context) {
     return Boolean(context.getEditorView()?.state.selection.main.empty === false);
   },
@@ -81,7 +83,7 @@ interface ChipsPlugin {
 }
 \`\`\`
 
-\`isEnabled\` 可以根据当前编辑器状态控制命令是否可用。\`run\` 可以同步执行或返回 Promise。命令快捷键统一在 Chips 的“设置 → 快捷键”中绑定。
+\`isEnabled\` 可以根据当前编辑器状态控制命令是否可用。\`run\` 可以同步执行或返回 Promise。命令快捷键统一在 Chips 的“设置 → 快捷方式 → 快捷键”中绑定。设置 \`contextMenu: true\` 可让命令默认出现在“设置 → 快捷方式 → 右键菜单”中，用户仍可在设置里关闭或重新启用。
 
 ## PluginContext
 

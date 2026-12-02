@@ -64,8 +64,10 @@ import type {
 } from "./plugins/sdk";
 import {
   canonicalizeShortcut,
+  effectiveCommandContextMenu,
   effectiveCommandShortcut,
   shortcutFromKeyboardEvent,
+  type CommandContextMenuOverrides,
   type CommandShortcutOverrides,
   type ShortcutCommandDefinition,
 } from "./plugins/shortcuts";
@@ -85,6 +87,7 @@ import { createWorkspaceSession, restoreWorkspaceSession } from "./session";
 
 const PREFS_KEY = "chips.preferences.v1";
 const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
+const COMMAND_CONTEXT_MENUS_KEY = "chips.command-context-menus.v1";
 const SIDEBAR_WIDTH_KEY = "chips.sidebar-width.v1";
 const DEFAULT_SIDEBAR_WIDTH = 240;
 const MIN_SIDEBAR_WIDTH = 180;
@@ -320,6 +323,9 @@ export function App() {
   const [shortcutOverrides, setShortcutOverrides] = useState<CommandShortcutOverrides>(() => (
     storedJson<CommandShortcutOverrides>(COMMAND_SHORTCUTS_KEY, {})
   ));
+  const [contextMenuOverrides, setContextMenuOverrides] = useState<CommandContextMenuOverrides>(() => (
+    storedJson<CommandContextMenuOverrides>(COMMAND_CONTEXT_MENUS_KEY, {})
+  ));
   const [newPluginOpen, setNewPluginOpen] = useState(false);
   const [newPluginName, setNewPluginName] = useState("");
   const [creatingPlugin, setCreatingPlugin] = useState(false);
@@ -328,6 +334,7 @@ export function App() {
   const [pluginViews, setPluginViews] = useState<Map<string, PluginView>>(() => new Map());
   const [documentPluginViews, setDocumentPluginViews] = useState<Map<string, DocumentPluginView>>(() => new Map());
   const [tabMenu, setTabMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
+  const [editorMenu, setEditorMenu] = useState<{ groupId: string; documentId: string; x: number; y: number }>();
   const [tabDropTarget, setTabDropTarget] = useState<TabDropTarget>();
   const [tabDragPreview, setTabDragPreview] = useState<{
     sourceGroupId: string;
@@ -405,6 +412,19 @@ export function App() {
       source: entry.pluginName,
     })),
   ], [commandEntries]);
+  const contextMenuCommands = useMemo(() => commandEntries.map((entry) => ({
+    key: entry.key,
+    label: entry.command.label,
+    source: entry.pluginName,
+    contextMenu: entry.command.contextMenu,
+  })), [commandEntries]);
+  const registeredContextMenuCommands = useMemo(
+    () => commandEntries.filter((entry) => effectiveCommandContextMenu({
+      key: entry.key,
+      contextMenu: entry.command.contextMenu,
+    }, contextMenuOverrides)),
+    [commandEntries, contextMenuOverrides],
+  );
 
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -1429,6 +1449,22 @@ export function App() {
   }, [tabMenu]);
 
   useEffect(() => {
+    if (!editorMenu) return;
+    const closeMenu = () => setEditorMenu(undefined);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeMenu();
+    };
+    window.addEventListener("pointerdown", closeMenu);
+    window.addEventListener("keydown", closeOnEscape);
+    window.addEventListener("blur", closeMenu);
+    return () => {
+      window.removeEventListener("pointerdown", closeMenu);
+      window.removeEventListener("keydown", closeOnEscape);
+      window.removeEventListener("blur", closeMenu);
+    };
+  }, [editorMenu]);
+
+  useEffect(() => {
     const clearDrag = () => {
       pointerDrag.current = undefined;
       setTabDragPreview(undefined);
@@ -1539,9 +1575,25 @@ export function App() {
 
   const showTabMenu = (event: React.MouseEvent, groupId: string, documentId: string) => {
     event.preventDefault();
-    const menuWidth = 190;
-    const menuHeight = 154;
+    activateDocument(documentId, groupId);
+    const menuWidth = 220;
+    const menuHeight = 154 + registeredContextMenuCommands.length * 38;
     setTabMenu({
+      groupId,
+      documentId,
+      x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
+      y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
+    });
+  };
+
+  const showEditorMenu = (event: React.MouseEvent, groupId: string, documentId: string) => {
+    if (registeredContextMenuCommands.length === 0) return;
+    event.preventDefault();
+    activateDocument(documentId, groupId);
+    setTabMenu(undefined);
+    const menuWidth = 250;
+    const menuHeight = Math.min(360, registeredContextMenuCommands.length * 38 + 12);
+    setEditorMenu({
       groupId,
       documentId,
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
@@ -1687,7 +1739,7 @@ export function App() {
                 ? <PluginViewHost view={pluginView} context={pluginContext} onError={handlePluginViewError} />
                 : <div className="empty-state">插件视图不可用</div>
               : <>
-                <div className="document-editor-pane"><EditorSurface
+                <div className="document-editor-pane" onContextMenu={(event) => showEditorMenu(event, group.id, document.id)}><EditorSurface
                   document={document}
                   active={visible}
                   preferences={preferences}
@@ -1884,6 +1936,43 @@ export function App() {
         <button role="menuitem" onClick={() => splitEditor("down", tabMenu.groupId, tabMenu.documentId)}><span>向下拆分</span><kbd>↓</kbd></button>
         <button role="menuitem" onClick={() => splitEditor("left", tabMenu.groupId, tabMenu.documentId)}><span>向左拆分</span><kbd>←</kbd></button>
         <button role="menuitem" onClick={() => splitEditor("right", tabMenu.groupId, tabMenu.documentId)}><span>向右拆分</span><kbd>→</kbd></button>
+        {registeredContextMenuCommands.length > 0 && <div className="context-menu-separator" role="separator" />}
+        {registeredContextMenuCommands.map((entry) => {
+          const enabled = !entry.command.isEnabled || entry.command.isEnabled(pluginContext);
+          return <button
+            key={entry.key}
+            role="menuitem"
+            disabled={!enabled}
+            onClick={() => {
+              setTabMenu(undefined);
+              if (enabled) runCommand(entry.command);
+            }}
+          ><span>{entry.command.label}</span><small>{entry.pluginName}</small></button>;
+        })}
+      </div>}
+
+      {editorMenu && <div
+        className="editor-context-menu"
+        role="menu"
+        aria-label="插件右键菜单"
+        style={{ left: editorMenu.x, top: editorMenu.y }}
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        {registeredContextMenuCommands.map((entry) => {
+          const enabled = !entry.command.isEnabled || entry.command.isEnabled(pluginContext);
+          return <button
+            key={entry.key}
+            role="menuitem"
+            disabled={!enabled}
+            onClick={() => {
+              setEditorMenu(undefined);
+              if (enabled) runCommand(entry.command);
+            }}
+          >
+            <span>{entry.command.label}</span>
+            <small>{entry.pluginName}</small>
+          </button>;
+        })}
       </div>}
 
       {commandMenu && <div className="modal-scrim command-scrim" onMouseDown={closeCommandPalette}>
@@ -1908,9 +1997,23 @@ export function App() {
           preferences={preferences}
           commands={shortcutCommands}
           shortcutOverrides={shortcutOverrides}
+          contextMenuCommands={contextMenuCommands}
+          contextMenuOverrides={contextMenuOverrides}
           onChangePreferences={updatePreferences}
           onBindShortcut={bindCommandShortcut}
           onResetShortcut={resetCommandShortcut}
+          onToggleContextMenu={(commandKey, enabled) => {
+            const target = contextMenuCommands.find((entry) => entry.key === commandKey);
+            if (!target) return;
+            setContextMenuOverrides((current) => {
+              const next = { ...current };
+              if (enabled === Boolean(target.contextMenu)) delete next[commandKey];
+              else next[commandKey] = enabled;
+              localStorage.setItem(COMMAND_CONTEXT_MENUS_KEY, JSON.stringify(next));
+              return next;
+            });
+            notify(`${enabled ? "已加入" : "已移除"}右键菜单 · ${target.label}`);
+          }}
           onMessage={notify}
           onClose={() => setSettingsOpen(false)}
         />

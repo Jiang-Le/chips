@@ -110,6 +110,7 @@ export default definePlugin({
   commands: [{
     id: "compare-with-next-tab",
     label: "与下一个标签页比较",
+    contextMenu: true,
     isEnabled(context) {
       const editableDocuments = context.getDocuments().filter((document) => !document.readOnly);
       return !context.getActiveDocument().readOnly && editableDocuments.length > 1;
