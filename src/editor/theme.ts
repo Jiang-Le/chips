@@ -30,7 +30,7 @@ export const chipsTheme = [
   EditorView.theme({
     "&": { height: "100%", color: "var(--editor-text, #d7deef)", backgroundColor: "var(--editor-bg, #11151d)", fontSize: "var(--editor-font-size, 14px)" },
     ".cm-scroller": { overflow: "auto", fontFamily: "'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace", lineHeight: "1.65" },
-    ".cm-content": { padding: "16px 0 120px" },
+    ".cm-content": { padding: "16px 0" },
     ".cm-line": { padding: "0 18px 0 10px" },
     ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent, #f4bb56)", borderLeftWidth: "2px" },
     ".cm-selectionBackground, ::selection": { backgroundColor: "var(--editor-selection, #344566) !important" },

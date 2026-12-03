@@ -116,6 +116,7 @@ body.sidebar-resizing * { cursor: col-resize !important; user-select: none !impo
 .group-editor-stack { position: relative; min-width: 0; min-height: 0; }
 .editor-slot { position: absolute; inset: 0; min-width: 0; min-height: 0; visibility: hidden; }
 .editor-slot.active { visibility: visible; }
+.editor-slot:not(.with-document-view) > .document-editor-pane { height: 100%; }
 .editor-slot.with-document-view { display: grid; }
 .editor-slot.document-view-bottom { grid-template-rows: minmax(0, 1fr) minmax(150px, var(--plugin-view-size, 40%)); }
 .editor-slot.document-view-right { grid-template-columns: minmax(0, 1fr) minmax(220px, var(--plugin-view-size, 40%)); }
