@@ -69,7 +69,22 @@ export function EditorSurface(props: EditorSurfaceProps) {
       }
     });
 
+    let contextClick = false;
     const editorInteractions = EditorView.domEventHandlers({
+      mousedown(event) {
+        contextClick = event.button === 2 || (event.button === 0 && event.ctrlKey && navigator.platform.startsWith("Mac"));
+        return contextClick;
+      },
+      selectstart() {
+        // WebKit selects the word before firing contextmenu, even after a canceled mousedown.
+        return contextClick;
+      },
+      contextmenu() {
+        contextClick = false;
+      },
+      mouseup() {
+        contextClick = false;
+      },
       focus() {
         callbacks.current.onFocus(props.document.id);
         return false;
