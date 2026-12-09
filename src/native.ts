@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow, type DragDropEvent } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import type { WorkspaceSession } from "./session";
 import type {
@@ -143,7 +144,7 @@ export async function onWindowCloseRequested(callback: () => Promise<void>): Pro
 
 export async function onAppMenu(callback: (command: string) => void): Promise<UnlistenFn> {
   if (!isTauri) return () => undefined;
-  return listen<string>("app-menu", (event) => callback(event.payload));
+  return getCurrentWebviewWindow().listen<string>("app-menu", (event) => callback(event.payload));
 }
 
 export async function setMenuShortcuts(

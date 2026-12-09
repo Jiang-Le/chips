@@ -101,6 +101,12 @@ import type { ClosedTab, DocumentPluginView } from "./app/types";
 import { Sidebar } from "./app/components/Sidebar";
 import { StatusBar } from "./app/components/StatusBar";
 import { EditorWorkspaceView } from "./app/components/EditorWorkspaceView";
+import {
+  onAppSettingsChange,
+  persistAppSettingsChange,
+  publishAppSettingsChange,
+  type AppSettingsChange,
+} from "./app/settingsSync";
 
 export function App() {
   const [documents, setDocuments] = useState<EditorDocument[]>([blankDocument()]);
@@ -178,11 +184,15 @@ export function App() {
   const documentsRef = useRef(documents);
   const workspaceRef = useRef(workspace);
   const preferencesRef = useRef(preferences);
+  const shortcutOverridesRef = useRef(shortcutOverrides);
+  const contextMenuOverridesRef = useRef(contextMenuOverrides);
   const pluginViewsRef = useRef(pluginViews);
   const documentPluginViewsRef = useRef(documentPluginViews);
   documentsRef.current = documents;
   workspaceRef.current = workspace;
   preferencesRef.current = preferences;
+  shortcutOverridesRef.current = shortcutOverrides;
+  contextMenuOverridesRef.current = contextMenuOverrides;
   pluginViewsRef.current = pluginViews;
   documentPluginViewsRef.current = documentPluginViews;
 
@@ -254,8 +264,12 @@ export function App() {
   }, []);
 
   const updatePreferences = useCallback((update: Partial<EditorPreferences>) => {
-    setPreferences((current) => ({ ...current, ...update }));
-  }, []);
+    const next = { ...preferencesRef.current, ...update };
+    preferencesRef.current = next;
+    setPreferences(next);
+    void publishAppSettingsChange({ kind: "preferences", value: next })
+      .catch((error) => notify(`同步设置失败 · ${String(error)}`));
+  }, [notify]);
 
   const openPluginCreator = useCallback(() => {
     closeCommandPalette();
@@ -914,14 +928,14 @@ export function App() {
       case "split_down": splitEditor("down"); break;
       case "split_left": splitEditor("left"); break;
       case "split_right": splitEditor("right"); break;
-      case "toggle_word_wrap": setPreferences((current) => ({ ...current, wordWrap: !current.wordWrap })); break;
-      case "toggle_auto_save": setPreferences((current) => ({ ...current, autoSave: !current.autoSave })); break;
+      case "toggle_word_wrap": updatePreferences({ wordWrap: !preferencesRef.current.wordWrap }); break;
+      case "toggle_auto_save": updatePreferences({ autoSave: !preferencesRef.current.autoSave }); break;
       case "plugin_commands": openCommandPalette(); break;
       case "create_plugin": openPluginCreator(); break;
       case "reload_plugins": void reloadPlugins(true); break;
       case "open_plugin_directory": void showPluginDirectory(); break;
     }
-  }, [closeDocument, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, reopenClosedTab, saveById, showPluginDirectory, splitEditor, switchTab, toggleSidebar]);
+  }, [closeDocument, commandMenu, createNewDocument, openCommandPalette, openDirectory, openFile, openPluginCreator, reloadPlugins, reopenClosedTab, saveById, showPluginDirectory, splitEditor, switchTab, toggleSidebar, updatePreferences]);
 
   const bindCommandShortcut = useCallback((commandKey: string, shortcut: string | null): boolean => {
     const target = shortcutCommands.find((entry) => entry.key === commandKey);
@@ -932,20 +946,20 @@ export function App() {
       && effectiveCommandShortcut(entry, shortcutOverrides) === canonical
     )) : undefined;
 
-    setShortcutOverrides((current) => {
-      const next = { ...current };
-      if (canonical) {
-        if (conflict) {
-          next[conflict.key] = null;
-        }
-        if (canonical === canonicalizeShortcut(target.defaultShortcut)) delete next[commandKey];
-        else next[commandKey] = canonical;
-      } else {
-        next[commandKey] = null;
+    const next = { ...shortcutOverridesRef.current };
+    if (canonical) {
+      if (conflict) {
+        next[conflict.key] = null;
       }
-      localStorage.setItem(COMMAND_SHORTCUTS_KEY, JSON.stringify(next));
-      return next;
-    });
+      if (canonical === canonicalizeShortcut(target.defaultShortcut)) delete next[commandKey];
+      else next[commandKey] = canonical;
+    } else {
+      next[commandKey] = null;
+    }
+    shortcutOverridesRef.current = next;
+    setShortcutOverrides(next);
+    void publishAppSettingsChange({ kind: "shortcuts", value: next })
+      .catch((error) => notify(`同步设置失败 · ${String(error)}`));
     if (canonical && conflict) {
       notify(`已绑定“${target.label}”，并从“${conflict.label}”移除相同快捷键`);
     } else {
@@ -962,15 +976,28 @@ export function App() {
       entry.key !== commandKey
       && effectiveCommandShortcut(entry, shortcutOverrides) === defaultShortcut
     )) : undefined;
-    setShortcutOverrides((current) => {
-      const next = { ...current };
-      if (conflict) next[conflict.key] = null;
-      delete next[commandKey];
-      localStorage.setItem(COMMAND_SHORTCUTS_KEY, JSON.stringify(next));
-      return next;
-    });
+    const next = { ...shortcutOverridesRef.current };
+    if (conflict) next[conflict.key] = null;
+    delete next[commandKey];
+    shortcutOverridesRef.current = next;
+    setShortcutOverrides(next);
+    void publishAppSettingsChange({ kind: "shortcuts", value: next })
+      .catch((error) => notify(`同步设置失败 · ${String(error)}`));
     if (conflict) notify(`已恢复“${target.label}”，并从“${conflict.label}”移除相同快捷键`);
   }, [notify, shortcutCommands, shortcutOverrides]);
+
+  const toggleCommandContextMenu = useCallback((commandKey: string, enabled: boolean) => {
+    const target = contextMenuCommands.find((entry) => entry.key === commandKey);
+    if (!target) return;
+    const next = { ...contextMenuOverridesRef.current };
+    if (enabled === Boolean(target.contextMenu)) delete next[commandKey];
+    else next[commandKey] = enabled;
+    contextMenuOverridesRef.current = next;
+    setContextMenuOverrides(next);
+    void publishAppSettingsChange({ kind: "context-menus", value: next })
+      .catch((error) => notify(`同步设置失败 · ${String(error)}`));
+    notify(`${enabled ? "已加入" : "已移除"}右键菜单 · ${target.label}`);
+  }, [contextMenuCommands, notify]);
 
   const reloadExternal = useCallback(async () => {
     if (!externalPath) return;
@@ -1016,6 +1043,28 @@ export function App() {
   useEffect(() => {
     localStorage.setItem(PREFS_KEY, JSON.stringify(preferences));
   }, [preferences]);
+
+  useEffect(() => {
+    const applyChange = (change: AppSettingsChange) => {
+      persistAppSettingsChange(change);
+      switch (change.kind) {
+        case "preferences":
+          preferencesRef.current = change.value;
+          setPreferences(change.value);
+          break;
+        case "shortcuts":
+          shortcutOverridesRef.current = change.value;
+          setShortcutOverrides(change.value);
+          break;
+        case "context-menus":
+          contextMenuOverridesRef.current = change.value;
+          setContextMenuOverrides(change.value);
+          break;
+      }
+    };
+    const unlistenPromise = onAppSettingsChange(applyChange);
+    return () => { void unlistenPromise.then((unlisten) => unlisten()); };
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: light)");
@@ -1572,18 +1621,7 @@ export function App() {
           onChangePreferences={updatePreferences}
           onBindShortcut={bindCommandShortcut}
           onResetShortcut={resetCommandShortcut}
-          onToggleContextMenu={(commandKey, enabled) => {
-            const target = contextMenuCommands.find((entry) => entry.key === commandKey);
-            if (!target) return;
-            setContextMenuOverrides((current) => {
-              const next = { ...current };
-              if (enabled === Boolean(target.contextMenu)) delete next[commandKey];
-              else next[commandKey] = enabled;
-              localStorage.setItem(COMMAND_CONTEXT_MENUS_KEY, JSON.stringify(next));
-              return next;
-            });
-            notify(`${enabled ? "已加入" : "已移除"}右键菜单 · ${target.label}`);
-          }}
+          onToggleContextMenu={toggleCommandContextMenu}
           onMessage={notify}
           onClose={() => setSettingsOpen(false)}
         />

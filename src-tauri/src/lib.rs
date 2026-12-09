@@ -16,7 +16,7 @@ use std::{
 };
 use tauri::{
     menu::{MenuBuilder, MenuItem, MenuItemKind, SubmenuBuilder},
-    Emitter, Manager, Runtime, State, WebviewWindow, WebviewWindowBuilder,
+    Emitter, EventTarget, Manager, Runtime, State, WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_opener::OpenerExt;
 
@@ -1278,7 +1278,11 @@ pub fn run() {
                     .find(|window| window.is_focused().unwrap_or(false))
                     .or_else(|| windows.values().next());
                 if let Some(window) = focused {
-                    let _ = window.emit("app-menu", event.id().0.as_str());
+                    let _ = app.emit_to(
+                        EventTarget::webview_window(window.label()),
+                        "app-menu",
+                        event.id().0.as_str(),
+                    );
                 }
             });
             Ok(())
