@@ -182,6 +182,15 @@ export function removeDocumentFromGroup(workspace: EditorWorkspace, groupId: str
   };
 }
 
+export function removeDocumentFromAllGroups(workspace: EditorWorkspace, documentId: string): EditorWorkspace {
+  return workspace.groups.reduce((current, group) => {
+    const currentGroup = current.groups.find((candidate) => candidate.id === group.id);
+    return currentGroup?.documentIds.includes(documentId)
+      ? removeDocumentFromGroup(current, group.id, documentId)
+      : current;
+  }, workspace);
+}
+
 export function moveDocumentToGroup(
   workspace: EditorWorkspace,
   sourceGroupId: string,

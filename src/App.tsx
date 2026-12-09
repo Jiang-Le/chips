@@ -4,7 +4,6 @@ import { EditorView, lineNumbers } from "@codemirror/view";
 import { openSearchPanel, selectNextOccurrence } from "@codemirror/search";
 import { addCursorAbove, addCursorBelow, redo, undo } from "@codemirror/commands";
 import { APP_SHORTCUT_COMMANDS, type AppCommandId } from "./commands";
-import { EditorSurface } from "./editor/EditorSurface";
 import {
   activateDocumentInGroup,
   createEditorWorkspace,
@@ -12,13 +11,12 @@ import {
   getEditorGroup,
   insertDocumentInGroup,
   moveDocumentToGroup,
+  removeDocumentFromAllGroups,
   removeDocumentFromGroup,
   splitEditorGroup,
-  type EditorWorkspace,
-  type GroupLayout,
   type SplitDirection,
 } from "./editor/groups";
-import { buildOutline, inferLanguageFromContent, languageExtension, languageFromName } from "./editor/languages";
+import { buildOutline, languageExtension, languageFromName } from "./editor/languages";
 import { chipsTheme } from "./editor/theme";
 import {
   chooseAndReadFile,
@@ -49,7 +47,6 @@ import {
 } from "./native";
 import { staticPlugins } from "./plugins";
 import { CommandPalette, type PluginCommandEntry } from "./plugins/CommandPalette";
-import { PluginViewHost } from "./plugins/PluginViewHost";
 import { SettingsPanel } from "./settings/SettingsPanel";
 import { loadRuntimePlugins, type RuntimePluginResult } from "./plugins/runtime";
 import type {
@@ -75,8 +72,6 @@ import type {
   CursorInfo,
   EditorDocument,
   EditorPreferences,
-  LanguageId,
-  LineEnding,
   NativeDirectoryEntry,
   NativeDirectoryListing,
   NativeTextFile,
@@ -84,221 +79,35 @@ import type {
   TextEncoding,
 } from "./types";
 import { createWorkspaceSession, restoreWorkspaceSession } from "./session";
-
-const PREFS_KEY = "chips.preferences.v1";
-const COMMAND_SHORTCUTS_KEY = "chips.command-shortcuts.v1";
-const COMMAND_CONTEXT_MENUS_KEY = "chips.command-context-menus.v1";
-const SIDEBAR_WIDTH_KEY = "chips.sidebar-width.v1";
-const DEFAULT_SIDEBAR_WIDTH = 240;
-const MIN_SIDEBAR_WIDTH = 180;
-const MAX_SIDEBAR_WIDTH = 480;
-const LANGUAGE_OPTIONS: Array<{ value: LanguageId; label: string }> = [
-  { value: "text", label: "纯文本" },
-  { value: "markdown", label: "Markdown" },
-  { value: "json", label: "JSON" },
-  { value: "javascript", label: "JavaScript / TypeScript" },
-  { value: "python", label: "Python" },
-  { value: "go", label: "Go" },
-];
-const emptyCursor: CursorInfo = { line: 1, column: 1, selections: 1, selectedCharacters: 0 };
-
-function newId(): string {
-  return crypto.randomUUID();
-}
-
-function blankDocument(index = 1): EditorDocument {
-  return {
-    id: newId(),
-    name: index === 1 ? "未命名" : `未命名 ${index}`,
-    content: "",
-    encoding: "utf-8",
-    lineEnding: "LF",
-    language: "text",
-    languageSource: "auto",
-    dirty: false,
-  };
-}
-
-function fromNative(file: NativeTextFile): EditorDocument {
-  return {
-    id: newId(),
-    name: file.name,
-    path: file.path,
-    content: file.content,
-    encoding: file.encoding,
-    lineEnding: file.lineEnding,
-    language: languageFromName(file.name),
-    languageSource: "filename",
-    dirty: false,
-    lastModified: file.modifiedMillis,
-  };
-}
-
-function normalizeDocumentLanguage(document: EditorDocument): EditorDocument {
-  const languageSource = document.languageSource ?? (document.path ? "filename" : "auto");
-  return {
-    ...document,
-    language: !document.path && languageSource === "auto"
-      ? inferLanguageFromContent(document.content)
-      : document.language,
-    languageSource,
-  };
-}
-
-function storedJson<T>(key: string, fallback: T): T {
-  try {
-    const value = localStorage.getItem(key);
-    return value ? JSON.parse(value) as T : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function shortPath(path: string): string {
-  const parts = path.split(/[\\/]/);
-  return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
-}
-
-function normalizedPath(path: string): string {
-  const normalized = path.replace(/\\/g, "/").replace(/\/+$/, "");
-  return normalized || "/";
-}
-
-function relativePath(filePath: string, directoryPath: string): string | undefined {
-  const file = normalizedPath(filePath);
-  const directory = normalizedPath(directoryPath);
-  const caseInsensitive = /^[A-Za-z]:\//.test(file) || /^[A-Za-z]:\//.test(directory);
-  const comparableFile = caseInsensitive ? file.toLowerCase() : file;
-  const comparableDirectory = caseInsensitive ? directory.toLowerCase() : directory;
-  const prefix = directory === "/" ? "/" : `${comparableDirectory}/`;
-  if (!comparableFile.startsWith(prefix)) return undefined;
-  return file.slice(directory === "/" ? 1 : directory.length + 1);
-}
-
-function breadcrumbPath(filePath: string, directoryPath?: string): string {
-  if (directoryPath) {
-    const relative = relativePath(filePath, directoryPath);
-    if (relative !== undefined) return relative;
-  }
-  return normalizedPath(filePath);
-}
-
-function wordCount(text: string): number {
-  const latin = text.match(/[\p{L}\p{N}_'-]+/gu)?.length ?? 0;
-  const cjk = text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
-  return latin + cjk;
-}
-
-function clampSidebarWidth(width: number): number {
-  const availableWidth = Math.max(MIN_SIDEBAR_WIDTH, window.innerWidth - 320);
-  return Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(width, MAX_SIDEBAR_WIDTH, availableWidth)));
-}
-
-function nativeMenuAccelerator(shortcut?: string): string | null {
-  if (!shortcut) return null;
-  const aliases: Record<string, string> = {
-    Mod: "CmdOrCtrl",
-    Meta: "Command",
-    Ctrl: "Control",
-    ArrowUp: "Up",
-    ArrowDown: "Down",
-    ArrowLeft: "Left",
-    ArrowRight: "Right",
-    Equal: "=",
-    Minus: "-",
-    Comma: ",",
-    Period: ".",
-    Slash: "/",
-    Backslash: "\\",
-    Backquote: "`",
-    BracketLeft: "[",
-    BracketRight: "]",
-    Semicolon: ";",
-    Quote: "'",
-  };
-  return shortcut.split("+").map((part) => aliases[part] ?? part).join("+");
-}
-
-function removeDocumentFromAllGroups(workspace: EditorWorkspace, documentId: string): EditorWorkspace {
-  return workspace.groups.reduce((current, group) => {
-    const currentGroup = current.groups.find((candidate) => candidate.id === group.id);
-    return currentGroup?.documentIds.includes(documentId)
-      ? removeDocumentFromGroup(current, group.id, documentId)
-      : current;
-  }, workspace);
-}
-
-function editorGroupAtPoint(x: number, y: number): string | undefined {
-  return document
-    .elementFromPoint(x, y)
-    ?.closest<HTMLElement>("[data-editor-group-id]")
-    ?.dataset.editorGroupId;
-}
-
-interface TabDropTarget {
-  groupId: string;
-  index: number;
-  indicator?: { left: number; top: number; height: number };
-}
-
-interface ClosedTab {
-  document: EditorDocument;
-  groupId: string;
-  index: number;
-  pluginView?: PluginView;
-  documentView?: DocumentPluginView;
-}
-
-interface DocumentPluginView {
-  view: PluginView;
-  placement: "right" | "bottom";
-  size?: string;
-  style?: Record<string, string>;
-}
-
-function tabDropTargetAtPoint(x: number, y: number, workspace: EditorWorkspace): TabDropTarget | undefined {
-  const element = document.elementFromPoint(x, y);
-  const groupElement = element?.closest<HTMLElement>("[data-editor-group-id]");
-  const groupId = groupElement?.dataset.editorGroupId;
-  const group = workspace.groups.find((candidate) => candidate.id === groupId);
-  if (!groupElement || !groupId || !group) return undefined;
-
-  const tabBar = groupElement.querySelector<HTMLElement>(".group-tabs");
-  const tabBarBounds = tabBar?.getBoundingClientRect();
-  if (!tabBar || !tabBarBounds || y < tabBarBounds.top || y > tabBarBounds.bottom) {
-    return { groupId, index: group.documentIds.length };
-  }
-
-  const tabs = [...tabBar.querySelectorAll<HTMLElement>(".group-tab")];
-  const index = tabs.findIndex((tab) => x < tab.getBoundingClientRect().left + tab.getBoundingClientRect().width / 2);
-  const insertionIndex = index < 0 ? tabs.length : index;
-  const indicatorLeft = insertionIndex < tabs.length
-    ? tabs[insertionIndex].getBoundingClientRect().left
-    : tabs.at(-1)?.getBoundingClientRect().right ?? tabBarBounds.left;
-  return {
-    groupId,
-    index: insertionIndex,
-    indicator: { left: indicatorLeft, top: tabBarBounds.top + 4, height: tabBarBounds.height - 8 },
-  };
-}
-
-function fileDropClientPoint(position: { x: number; y: number }): { x: number; y: number } {
-  const scale = /Windows/i.test(navigator.userAgent) ? window.devicePixelRatio || 1 : 1;
-  return { x: position.x / scale, y: position.y / scale };
-}
+import {
+  COMMAND_CONTEXT_MENUS_KEY,
+  COMMAND_SHORTCUTS_KEY,
+  DEFAULT_PREFERENCES,
+  DEFAULT_SIDEBAR_WIDTH,
+  EMPTY_CURSOR,
+  LANGUAGE_OPTIONS,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  PREFS_KEY,
+  SIDEBAR_WIDTH_KEY,
+  clampSidebarWidth,
+  nativeMenuAccelerator,
+  storedJson,
+} from "./app/config";
+import { blankDocument, documentFromNative, newId, normalizeDocumentLanguage } from "./app/documents";
+import { shortPath } from "./app/paths";
+import { editorGroupAtPoint, fileDropClientPoint, tabDropTargetAtPoint, type PointerDrag, type TabDropTarget } from "./app/dragDrop";
+import type { ClosedTab, DocumentPluginView } from "./app/types";
+import { Sidebar } from "./app/components/Sidebar";
+import { StatusBar } from "./app/components/StatusBar";
+import { EditorWorkspaceView } from "./app/components/EditorWorkspaceView";
 
 export function App() {
   const [documents, setDocuments] = useState<EditorDocument[]>([blankDocument()]);
   const [workspace, setWorkspace] = useState(() => createEditorWorkspace(documents[0].id));
-  const [cursor, setCursor] = useState<CursorInfo>(emptyCursor);
+  const [cursor, setCursor] = useState<CursorInfo>(EMPTY_CURSOR);
   const [preferences, setPreferences] = useState<EditorPreferences>(() => ({
-    theme: "system",
-    appFontSize: 12,
-    editorFontSize: 14,
-    wordWrap: false,
-    tabSize: 2,
-    insertSpaces: true,
-    autoSave: false,
+    ...DEFAULT_PREFERENCES,
     ...storedJson<Partial<EditorPreferences>>(PREFS_KEY, {}),
   }));
   const [openedDirectory, setOpenedDirectory] = useState<NativeDirectoryListing>();
@@ -349,17 +158,7 @@ export function App() {
   const [pluginExtensionRevision, setPluginExtensionRevision] = useState(0);
   const [sessionReady, setSessionReady] = useState(false);
   const editorViews = useRef(new Map<string, EditorView>());
-  const pointerDrag = useRef<{
-    groupId: string;
-    documentId: string;
-    name: string;
-    startX: number;
-    startY: number;
-    offsetX: number;
-    offsetY: number;
-    width: number;
-    dragging: boolean;
-  } | undefined>(undefined);
+  const pointerDrag = useRef<PointerDrag | undefined>(undefined);
   const sidebarResize = useRef<{ startX: number; startWidth: number } | undefined>(undefined);
   const suppressTabClick = useRef(false);
   const ignoreFileEventsUntil = useRef(new Map<string, number>());
@@ -761,7 +560,7 @@ export function App() {
       activateInTargetGroup(existing.id);
       return;
     }
-    const document = fromNative(file);
+    const document = documentFromNative(file);
     const currentDocuments = documentsRef.current;
     const pristineBlank = currentDocuments.length === 1
       && !currentDocuments[0].path
@@ -1601,191 +1400,6 @@ export function App() {
     });
   };
 
-  const renderDirectoryEntries = (parentPath: string, depth = 0): React.ReactNode => {
-    return (directoryEntries[parentPath] ?? []).map((entry) => {
-      const expanded = entry.isDirectory && expandedDirectories.has(entry.path);
-      const loading = entry.isDirectory && loadingDirectories.has(entry.path);
-      return <div className="directory-node" key={entry.path}>
-        <button
-          className={`directory-entry ${entry.isDirectory ? "directory" : "file"} ${activeDocument.path === entry.path ? "active" : ""}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
-          title={entry.path}
-          onClick={() => entry.isDirectory ? void toggleDirectory(entry.path) : void openDirectoryFile(entry.path)}
-        >
-          <span className="tree-chevron">{entry.isDirectory ? loading ? "…" : expanded ? "⌄" : "›" : ""}</span>
-          <span className="tree-kind" aria-hidden="true">{entry.isDirectory ? "▰" : "·"}</span>
-          <span className="tree-label">{entry.name}</span>
-        </button>
-        {expanded && renderDirectoryEntries(entry.path, depth + 1)}
-      </div>;
-    });
-  };
-
-  const renderBreadcrumb = (document?: EditorDocument): React.ReactNode => {
-    if (!document?.path) return null;
-    const displayPath = breadcrumbPath(document.path, openedDirectory?.path);
-    const parts = displayPath.split("/").filter(Boolean);
-    return <div className="editor-breadcrumb" title={displayPath}>
-      {displayPath.startsWith("/") && <span className="breadcrumb-part root">/</span>}
-      {parts.map((part, index) => <span className="breadcrumb-section" key={`${part}-${index}`}>
-        {(displayPath.startsWith("/") || index > 0) && <span className="breadcrumb-separator">›</span>}
-        <span className="breadcrumb-part">{part}</span>
-      </span>)}
-    </div>;
-  };
-
-  const renderLayout = (node: GroupLayout): React.ReactNode => {
-    if (node.kind === "split") {
-      return <div className={`split-node ${node.orientation}`} key={node.id}>
-        {node.children.map(renderLayout)}
-      </div>;
-    }
-
-    const group = workspace.groups.find((item) => item.id === node.groupId);
-    if (!group) return null;
-    const groupDocuments = group.documentIds
-      .map((id) => documents.find((document) => document.id === id))
-      .filter((document): document is EditorDocument => Boolean(document));
-    const groupActiveDocument = groupDocuments.find((document) => document.id === group.activeDocumentId);
-
-    return <section
-      className={`editor-group ${groupActiveDocument?.path ? "with-breadcrumb" : ""} ${group.id === workspace.activeGroupId ? "active-group" : ""} ${group.id === tabDropTarget?.groupId ? "drop-target" : ""}`}
-      key={group.id}
-      data-editor-group-id={group.id}
-      onMouseDown={() => {
-        if (group.activeDocumentId) activateDocument(group.activeDocumentId, group.id);
-      }}
-    >
-      <div className="group-tabs" role="tablist" aria-label="编辑器标签页">
-        {groupDocuments.map((document) => <div
-          className={`group-tab ${document.id === group.activeDocumentId ? "active" : ""} ${tabDragPreview?.sourceGroupId === group.id && tabDragPreview.documentId === document.id ? "dragging" : ""}`}
-          key={document.id}
-          onContextMenu={(event) => showTabMenu(event, group.id, document.id)}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            const bounds = event.currentTarget.getBoundingClientRect();
-            pointerDrag.current = {
-              groupId: group.id,
-              documentId: document.id,
-              name: document.name,
-              startX: event.clientX,
-              startY: event.clientY,
-              offsetX: event.clientX - bounds.left,
-              offsetY: event.clientY - bounds.top,
-              width: bounds.width,
-              dragging: false,
-            };
-          }}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={document.id === group.activeDocumentId}
-            className="group-tab-select"
-            onPointerDown={(event) => {
-              if (event.button !== 1) return;
-              event.preventDefault();
-              event.stopPropagation();
-            }}
-            onPointerUp={(event) => {
-              if (event.button !== 1) return;
-              event.preventDefault();
-              event.stopPropagation();
-              void closeDocument(group.id, document.id);
-            }}
-            onClick={(event) => {
-              if (event.button !== 0) {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-              }
-              if (suppressTabClick.current) {
-                suppressTabClick.current = false;
-                event.preventDefault();
-                return;
-              }
-              activateDocument(document.id, group.id);
-            }}
-          >
-            <span>{document.dirty && <i />} {document.name}</span>
-          </button>
-          <button
-            type="button"
-            className="group-tab-close"
-            aria-label={`关闭 ${document.name}`}
-            onClick={(event) => { event.stopPropagation(); void closeDocument(group.id, document.id); }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onMouseDown={(event) => event.stopPropagation()}
-          >×
-          </button>
-        </div>)}
-      </div>
-
-      {renderBreadcrumb(groupActiveDocument)}
-
-      <div className="group-editor-stack">
-        {groupDocuments.map((document) => {
-          const visible = document.id === group.activeDocumentId;
-          const viewKey = `${group.id}:${document.id}`;
-          const pluginView = document.pluginViewKey ? pluginViews.get(document.pluginViewKey) : undefined;
-          const documentView = documentPluginViews.get(document.id);
-          return <div
-            className={`editor-slot ${visible ? "active" : ""} ${documentView ? `with-document-view document-view-${documentView.placement}` : ""}`}
-            key={document.id}
-            style={documentView ? { "--plugin-view-size": documentView.size ?? "40%" } as React.CSSProperties : undefined}
-          >
-            {document.pluginViewKey
-              ? pluginView
-                ? <PluginViewHost view={pluginView} context={pluginContext} onError={handlePluginViewError} />
-                : <div className="empty-state">插件视图不可用</div>
-              : <>
-                <div className="document-editor-pane" onContextMenu={(event) => showEditorMenu(event, group.id, document.id)}><EditorSurface
-                  document={document}
-                  active={visible}
-                  preferences={preferences}
-                  extraExtensions={activePlugins.flatMap((plugin) => plugin.editorExtensions?.(document) ?? [])}
-                  extraExtensionsKey={`${runtimePlugins.revision}:${pluginExtensionRevision}:${document.language}:${document.readOnly ? 1 : 0}`}
-                  onChange={(id, content) => updateDocument(id, (current) => {
-                    const languageSource = current.languageSource ?? (current.path ? "filename" : "auto");
-                    return {
-                      ...current,
-                      content,
-                      language: !current.path && languageSource === "auto"
-                        ? inferLanguageFromContent(content)
-                        : current.language,
-                      languageSource,
-                      dirty: true,
-                    };
-                  })}
-                  onCursor={(info) => {
-                    const current = workspaceRef.current;
-                    const currentGroup = getEditorGroup(current);
-                    if (currentGroup.id === group.id && currentGroup.activeDocumentId === document.id) setCursor(info);
-                  }}
-                  onFocus={(id) => activateDocument(id, group.id)}
-                  onReady={(_, view) => view ? editorViews.current.set(viewKey, view) : editorViews.current.delete(viewKey)}
-                /></div>
-                {documentView && <section className="document-plugin-view" aria-label={documentView.view.title} style={documentView.style}>
-                  <header>
-                    <div><strong>{documentView.view.title}</strong>{documentView.view.subtitle && <span>{documentView.view.subtitle}</span>}</div>
-                    <button type="button" aria-label={`关闭 ${documentView.view.title}`} onClick={() => closePluginView(documentView.view.key)}>×</button>
-                  </header>
-                  <div className="document-plugin-view-content">
-                    <PluginViewHost view={documentView.view} context={pluginContext} onError={handlePluginViewError} />
-                  </div>
-                </section>}
-              </>}
-          </div>;
-        })}
-      </div>
-
-      {fileDropTargetGroupId === group.id && <div className="file-drop-overlay" aria-live="polite">
-        <strong>松开以在此编辑器组打开</strong>
-        <span>支持文件和目录</span>
-      </div>}
-    </section>;
-  };
-
   return (
     <div
       className={`app-shell ${isTauri && navigator.userAgent.includes("Mac") ? "mac-titlebar" : ""}`}
@@ -1805,107 +1419,63 @@ export function App() {
         className={`workbench ${sidebar ? "sidebar-open" : ""} ${resizingSidebar ? "resizing-sidebar" : ""}`}
         style={{ "--sidebar-width": `${sidebarWidth}px` } as React.CSSProperties}
       >
-        <nav className="activity-rail" aria-label="侧边栏">
-          <button className={sidebar === "files" ? "active" : ""} onClick={() => toggleSidebar("files")} title="文件" aria-pressed={sidebar === "files"}>▱</button>
-          <button className={sidebar === "outline" ? "active" : ""} onClick={() => toggleSidebar("outline")} title="文档大纲" aria-pressed={sidebar === "outline"}>☷</button>
-        </nav>
-
-        <aside className="sidebar">
-          {sidebar === "files" && <>
-            <div className="sidebar-heading">
-              <span>文件</span>
-              <div className="sidebar-actions"><button onClick={() => void openFile()}>打开文件</button><button onClick={() => void openDirectory()}>打开目录</button></div>
-            </div>
-            <div className="file-sidebar-content">
-              {openedDirectory && <section className="directory-section">
-                <div className="directory-root-row">
-                  <button
-                    className="directory-root"
-                    title={openedDirectory.path}
-                    onClick={() => void toggleDirectory(openedDirectory.path)}
-                  >
-                    <span>{expandedDirectories.has(openedDirectory.path) ? "⌄" : "›"}</span>
-                    <strong>{openedDirectory.name}</strong>
-                  </button>
-                  <button className="directory-close" title="关闭目录" aria-label={`关闭目录 ${openedDirectory.name}`} onClick={closeDirectory}>×</button>
-                </div>
-                {expandedDirectories.has(openedDirectory.path) && <div className="directory-tree">
-                  {(directoryEntries[openedDirectory.path]?.length ?? 0) === 0
-                    ? <div className="empty-state compact">目录为空</div>
-                    : renderDirectoryEntries(openedDirectory.path)}
-                </div>}
-              </section>}
-            </div>
-          </>}
-          {sidebar === "outline" && <>
-            <div className="sidebar-heading"><span>文档大纲</span><small>{outline.length}</small></div>
-            <div className="sidebar-list outline-list">
-              {outline.length === 0 && <div className="empty-state">当前语言没有可用的结构</div>}
-              {outline.map((item, index) => <button key={`${item.line}-${index}`} style={{ paddingLeft: 12 + (item.level - 1) * 12 }} onClick={() => goto(item.line)}><strong>{item.label}</strong><small>{item.detail} · {item.line}</small></button>)}
-            </div>
-          </>}
-          {sidebar === "recovery" && <>
-            <div className="sidebar-heading"><span>恢复快照</span><small>{recovery.length}</small></div>
-            <div className="sidebar-list">
-              {recovery.length === 0 && <div className="empty-state">没有待恢复的草稿</div>}
-              {recovery.map((item) => <button key={item.id} onClick={() => restoreSnapshot(item)}><strong>{item.name}</strong><small>{new Date(item.savedAt).toLocaleString()}</small></button>)}
-            </div>
-          </>}
-          {sidebar && <div
-            className="sidebar-resizer"
-            role="separator"
-            aria-label="调整侧边栏宽度"
-            aria-orientation="vertical"
-            aria-valuemin={MIN_SIDEBAR_WIDTH}
-            aria-valuemax={MAX_SIDEBAR_WIDTH}
-            aria-valuenow={sidebarWidth}
-            tabIndex={0}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              sidebarResize.current = { startX: event.clientX, startWidth: sidebarWidth };
-              setResizingSidebar(true);
-              document.body.classList.add("sidebar-resizing");
-              event.preventDefault();
-            }}
-            onDoubleClick={() => setSidebarWidth(clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH))}
-            onKeyDown={(event) => {
-              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-              setSidebarWidth((current) => clampSidebarWidth(current + (event.key === "ArrowLeft" ? -10 : 10)));
-              event.preventDefault();
-            }}
-          />}
-        </aside>
+        <Sidebar
+          panel={sidebar}
+          outline={outline}
+          openedDirectory={openedDirectory}
+          directoryEntries={directoryEntries}
+          expandedDirectories={expandedDirectories}
+          loadingDirectories={loadingDirectories}
+          activePath={activeDocument.path}
+          recovery={recovery}
+          width={sidebarWidth}
+          minWidth={MIN_SIDEBAR_WIDTH}
+          maxWidth={MAX_SIDEBAR_WIDTH}
+          resizeRef={sidebarResize}
+          onResizingChange={setResizingSidebar}
+          onWidthChange={(width) => setSidebarWidth(clampSidebarWidth(width))}
+          onResetWidth={() => setSidebarWidth(clampSidebarWidth(DEFAULT_SIDEBAR_WIDTH))}
+          onTogglePanel={toggleSidebar}
+          onOpenFile={() => void openFile()}
+          onOpenDirectory={() => void openDirectory()}
+          onToggleDirectory={(path) => void toggleDirectory(path)}
+          onOpenDirectoryFile={(path) => void openDirectoryFile(path)}
+          onCloseDirectory={closeDirectory}
+          onGoto={(line) => goto(line)}
+          onRestoreSnapshot={restoreSnapshot}
+        />
 
         <main className="main-pane">
           <div className="editor-workspace">
-            {renderLayout(workspace.layout)}
+            <EditorWorkspaceView
+              workspace={workspace}
+              documents={documents}
+              preferences={preferences}
+              activePlugins={activePlugins}
+              runtimePluginRevision={runtimePlugins.revision}
+              pluginExtensionRevision={pluginExtensionRevision}
+              pluginViews={pluginViews}
+              documentPluginViews={documentPluginViews}
+              openedDirectoryPath={openedDirectory?.path}
+              tabDropTarget={tabDropTarget}
+              tabDragPreview={tabDragPreview}
+              fileDropTargetGroupId={fileDropTargetGroupId}
+              editorViews={editorViews}
+              pointerDrag={pointerDrag}
+              suppressTabClick={suppressTabClick}
+              pluginContext={pluginContext}
+              onActivateDocument={activateDocument}
+              onCloseDocument={(groupId, documentId) => void closeDocument(groupId, documentId)}
+              onShowTabMenu={showTabMenu}
+              onShowEditorMenu={showEditorMenu}
+              onUpdateDocument={updateDocument}
+              onCursor={setCursor}
+              onClosePluginView={closePluginView}
+              onPluginViewError={handlePluginViewError}
+            />
           </div>
 
-          <footer className="statusbar">
-            {activeDocument.pluginViewKey
-              ? <><div /><div /></>
-              : <>
-                <div><span>Ln {cursor.line}, Col {cursor.column}</span>{cursor.selections > 1 && <span>{cursor.selections} 个光标</span>}{cursor.selectedCharacters > 0 && <span>已选 {cursor.selectedCharacters}</span>}</div>
-                <div>
-                  <span>{wordCount(activeDocument.content)} 字</span>
-                  <select disabled={activeDocument.readOnly} value={activeDocument.lineEnding} onChange={(event) => updateDocument(activeDocument.id, (current) => ({ ...current, lineEnding: event.target.value as LineEnding, dirty: true }))}><option>LF</option><option>CRLF</option></select>
-                  <select disabled={activeDocument.readOnly} value={activeDocument.encoding} onChange={(event) => void setEncoding(event.target.value as TextEncoding)}><option value="utf-8">UTF-8</option><option value="gb2312">GB2312</option><option value="latin1">Latin1</option></select>
-                  <select
-                    disabled={activeDocument.readOnly}
-                    value={activeDocument.language}
-                    onChange={(event) => updateDocument(activeDocument.id, (current) => ({
-                      ...current,
-                      language: event.target.value as LanguageId,
-                      languageSource: "manual",
-                    }))}
-                  >
-                    {LANGUAGE_OPTIONS.map((option) => <option value={option.value} key={option.value}>
-                      {option.label}{activeDocument.languageSource === "auto" && activeDocument.language === option.value ? " · 自动" : ""}
-                    </option>)}
-                  </select>
-                </div>
-              </>}
-          </footer>
+          <StatusBar document={activeDocument} cursor={cursor} onUpdateDocument={updateDocument} onSetEncoding={(encoding) => void setEncoding(encoding)} />
         </main>
       </div>
 
