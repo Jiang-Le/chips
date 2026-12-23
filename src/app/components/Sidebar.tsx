@@ -1,14 +1,13 @@
 import type { RefObject } from "react";
-import type { NativeDirectoryEntry, NativeDirectoryListing, OutlineItem, RecoverySnapshot } from "../../types";
+import type { NativeDirectoryEntry, OutlineItem, RecoverySnapshot } from "../../types";
 import type { SidebarPanel } from "../types";
+import type { DirectoryTreeState } from "../useDirectoryTree";
+import { DirectoryTree } from "./DirectoryTree";
 
 interface SidebarProps {
   panel: SidebarPanel | null;
   outline: OutlineItem[];
-  openedDirectory?: NativeDirectoryListing;
-  directoryEntries: Record<string, NativeDirectoryEntry[]>;
-  expandedDirectories: Set<string>;
-  loadingDirectories: Set<string>;
+  directoryTree?: DirectoryTreeState;
   activePath?: string;
   recovery: RecoverySnapshot[];
   width: number;
@@ -24,61 +23,17 @@ interface SidebarProps {
   onToggleDirectory: (path: string) => void;
   onOpenDirectoryFile: (path: string) => void;
   onCloseDirectory: () => void;
+  onCreateDirectoryEntry: (parentPath: string, name: string, isDirectory: boolean) => Promise<void>;
+  onDeleteDirectoryEntry: (parentPath: string, entry: NativeDirectoryEntry) => void;
+  onRenameDirectoryEntry: (parentPath: string | undefined, oldName: string, newName: string, isDirectory: boolean) => Promise<void>;
   onGoto: (line: number) => void;
   onRestoreSnapshot: (snapshot: RecoverySnapshot) => void;
-}
-
-function DirectoryEntries({
-  parentPath,
-  depth,
-  entries,
-  expandedDirectories,
-  loadingDirectories,
-  activePath,
-  onToggleDirectory,
-  onOpenDirectoryFile,
-}: Pick<SidebarProps, "expandedDirectories" | "loadingDirectories" | "activePath" | "onToggleDirectory" | "onOpenDirectoryFile"> & {
-  parentPath: string;
-  depth: number;
-  entries: Record<string, NativeDirectoryEntry[]>;
-}) {
-  return <>
-    {(entries[parentPath] ?? []).map((entry) => {
-      const expanded = entry.isDirectory && expandedDirectories.has(entry.path);
-      const loading = entry.isDirectory && loadingDirectories.has(entry.path);
-      return <div className="directory-node" key={entry.path}>
-        <button
-          className={`directory-entry ${entry.isDirectory ? "directory" : "file"} ${activePath === entry.path ? "active" : ""}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
-          title={entry.path}
-          onClick={() => entry.isDirectory ? onToggleDirectory(entry.path) : onOpenDirectoryFile(entry.path)}
-        >
-          <span className="tree-chevron">{entry.isDirectory ? loading ? "…" : expanded ? "⌄" : "›" : ""}</span>
-          <span className="tree-kind" aria-hidden="true">{entry.isDirectory ? "▰" : "·"}</span>
-          <span className="tree-label">{entry.name}</span>
-        </button>
-        {expanded && <DirectoryEntries
-          parentPath={entry.path}
-          depth={depth + 1}
-          entries={entries}
-          expandedDirectories={expandedDirectories}
-          loadingDirectories={loadingDirectories}
-          activePath={activePath}
-          onToggleDirectory={onToggleDirectory}
-          onOpenDirectoryFile={onOpenDirectoryFile}
-        />}
-      </div>;
-    })}
-  </>;
 }
 
 export function Sidebar({
   panel,
   outline,
-  openedDirectory,
-  directoryEntries,
-  expandedDirectories,
-  loadingDirectories,
+  directoryTree,
   activePath,
   recovery,
   width,
@@ -94,6 +49,9 @@ export function Sidebar({
   onToggleDirectory,
   onOpenDirectoryFile,
   onCloseDirectory,
+  onCreateDirectoryEntry,
+  onDeleteDirectoryEntry,
+  onRenameDirectoryEntry,
   onGoto,
   onRestoreSnapshot,
 }: SidebarProps) {
@@ -110,29 +68,17 @@ export function Sidebar({
           <div className="sidebar-actions"><button onClick={onOpenFile}>打开文件</button><button onClick={onOpenDirectory}>打开目录</button></div>
         </div>
         <div className="file-sidebar-content">
-          {openedDirectory && <section className="directory-section">
-            <div className="directory-root-row">
-              <button className="directory-root" title={openedDirectory.path} onClick={() => onToggleDirectory(openedDirectory.path)}>
-                <span>{expandedDirectories.has(openedDirectory.path) ? "⌄" : "›"}</span>
-                <strong>{openedDirectory.name}</strong>
-              </button>
-              <button className="directory-close" title="关闭目录" aria-label={`关闭目录 ${openedDirectory.name}`} onClick={onCloseDirectory}>×</button>
-            </div>
-            {expandedDirectories.has(openedDirectory.path) && <div className="directory-tree">
-              {(directoryEntries[openedDirectory.path]?.length ?? 0) === 0
-                ? <div className="empty-state compact">目录为空</div>
-                : <DirectoryEntries
-                  parentPath={openedDirectory.path}
-                  depth={0}
-                  entries={directoryEntries}
-                  expandedDirectories={expandedDirectories}
-                  loadingDirectories={loadingDirectories}
-                  activePath={activePath}
-                  onToggleDirectory={onToggleDirectory}
-                  onOpenDirectoryFile={onOpenDirectoryFile}
-                />}
-            </div>}
-          </section>}
+          {directoryTree && <DirectoryTree
+            key={directoryTree.root.path}
+            tree={directoryTree}
+            activePath={activePath}
+            onToggleDirectory={onToggleDirectory}
+            onOpenFile={onOpenDirectoryFile}
+            onClose={onCloseDirectory}
+            onCreate={onCreateDirectoryEntry}
+            onDelete={onDeleteDirectoryEntry}
+            onRename={onRenameDirectoryEntry}
+          />}
         </div>
       </>}
 

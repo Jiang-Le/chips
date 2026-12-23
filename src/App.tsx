@@ -21,9 +21,11 @@ import { chipsTheme } from "./editor/theme";
 import {
   chooseAndReadFile,
   chooseDirectory,
+  confirmDirectoryEntryRemoval,
   confirmDiscardUnsavedChanges,
   createRuntimePlugin,
   createWindow,
+  deleteDirectoryEntry,
   deleteRecoverySnapshot,
   executeCommand as executeNativeCommand,
   fileExists,
@@ -31,12 +33,15 @@ import {
   loadWorkspaceSession,
   listRecoverySnapshots,
   onAppMenu,
+  onDirectoryEntryRemoved,
+  onDirectoryEntryRenamed,
   onFileDragDrop,
   onWindowCloseRequested,
   onRuntimePluginsChanged,
   onExternalFileChange,
   readDirectory,
   readFileAtPath,
+  renameDirectoryEntry,
   revealPluginDirectory,
   saveDocumentFile,
   saveRecoverySnapshot,
@@ -70,6 +75,7 @@ import {
 } from "./plugins/shortcuts";
 import type {
   CursorInfo,
+  DirectoryEntryRename,
   EditorDocument,
   EditorPreferences,
   NativeDirectoryEntry,
@@ -94,13 +100,14 @@ import {
   nativeMenuAccelerator,
   storedJson,
 } from "./app/config";
-import { blankDocument, documentFromNative, newId, normalizeDocumentLanguage } from "./app/documents";
-import { shortPath } from "./app/paths";
+import { blankDocument, documentFromNative, newId, normalizeDocumentLanguage, renameDocumentPath } from "./app/documents";
+import { matchesDirectoryEntryPath, renamedEntryPath, shortPath } from "./app/paths";
 import { editorGroupAtPoint, fileDropClientPoint, tabDropTargetAtPoint, type PointerDrag, type TabDropTarget } from "./app/dragDrop";
 import type { ClosedTab, DocumentPluginView } from "./app/types";
 import { Sidebar } from "./app/components/Sidebar";
 import { StatusBar } from "./app/components/StatusBar";
 import { EditorWorkspaceView } from "./app/components/EditorWorkspaceView";
+import { useDirectoryTree } from "./app/useDirectoryTree";
 import {
   onAppSettingsChange,
   persistAppSettingsChange,
@@ -116,10 +123,6 @@ export function App() {
     ...DEFAULT_PREFERENCES,
     ...storedJson<Partial<EditorPreferences>>(PREFS_KEY, {}),
   }));
-  const [openedDirectory, setOpenedDirectory] = useState<NativeDirectoryListing>();
-  const [directoryEntries, setDirectoryEntries] = useState<Record<string, NativeDirectoryEntry[]>>({});
-  const [expandedDirectories, setExpandedDirectories] = useState<Set<string>>(() => new Set());
-  const [loadingDirectories, setLoadingDirectories] = useState<Set<string>>(() => new Set());
   const [recovery, setRecovery] = useState<RecoverySnapshot[]>([]);
   const [sidebar, setSidebar] = useState<"files" | "outline" | "recovery" | null>(null);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
@@ -240,6 +243,7 @@ export function App() {
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(undefined), 2400);
   }, []);
+  const { tree: directoryTree, showTree, closeTree, toggleDirectory, createEntry, removeEntry, renameEntry } = useDirectoryTree(notify);
 
   const persistCurrentSession = useCallback(async () => {
     await saveWorkspaceSession(createWorkspaceSession(documentsRef.current, workspaceRef.current));
@@ -497,13 +501,6 @@ export function App() {
     setSidebar((current) => current === panel ? null : panel);
   }, []);
 
-  const closeDirectory = useCallback(() => {
-    setOpenedDirectory(undefined);
-    setDirectoryEntries({});
-    setExpandedDirectories(new Set());
-    setLoadingDirectories(new Set());
-  }, []);
-
   const pluginContext = useMemo<PluginContext>(() => ({
     getActiveDocument: () => {
       const group = getEditorGroup(workspaceRef.current);
@@ -612,12 +609,9 @@ export function App() {
   }, [notify, openNative]);
 
   const showDirectory = useCallback((listing: NativeDirectoryListing) => {
-    setOpenedDirectory(listing);
-    setDirectoryEntries({ [listing.path]: listing.entries });
-    setExpandedDirectories(new Set([listing.path]));
-    setLoadingDirectories(new Set());
+    showTree(listing);
     setSidebar("files");
-  }, []);
+  }, [showTree]);
 
   const submitNewPlugin = useCallback(async () => {
     if (creatingPlugin || !newPluginName.trim()) return;
@@ -682,38 +676,6 @@ export function App() {
     if (openedCount > 0) notify(`已打开 ${openedCount} 项`);
   }, [notify, openNative, showDirectory]);
 
-  const toggleDirectory = useCallback(async (path: string) => {
-    if (expandedDirectories.has(path)) {
-      setExpandedDirectories((current) => {
-        const next = new Set(current);
-        next.delete(path);
-        return next;
-      });
-      return;
-    }
-
-    setExpandedDirectories((current) => new Set(current).add(path));
-    if (directoryEntries[path]) return;
-    setLoadingDirectories((current) => new Set(current).add(path));
-    try {
-      const listing = await readDirectory(path);
-      setDirectoryEntries((current) => ({ ...current, [path]: listing.entries }));
-    } catch (error) {
-      setExpandedDirectories((current) => {
-        const next = new Set(current);
-        next.delete(path);
-        return next;
-      });
-      notify(`读取目录失败 · ${String(error)}`);
-    } finally {
-      setLoadingDirectories((current) => {
-        const next = new Set(current);
-        next.delete(path);
-        return next;
-      });
-    }
-  }, [directoryEntries, expandedDirectories, notify]);
-
   const openDirectoryFile = useCallback(async (path: string) => {
     try {
       await openNative(await readFileAtPath(path));
@@ -722,12 +684,79 @@ export function App() {
     }
   }, [notify, openNative]);
 
+  const createTreeEntry = useCallback(async (parentPath: string, name: string, isDirectory: boolean) => {
+    const entry = await createEntry(parentPath, name, isDirectory);
+    if (entry && !entry.isDirectory) await openDirectoryFile(entry.path);
+  }, [createEntry, openDirectoryFile]);
+
+  const applyDirectoryRemoval = useCallback((parentPath: string, entry: NativeDirectoryEntry) => {
+    removeEntry(parentPath, entry);
+    const wasRemoved = (path?: string) => path !== undefined && matchesDirectoryEntryPath(path, entry);
+    if (documentsRef.current.some((document) => wasRemoved(document.path))) {
+      const next = documentsRef.current.map((document) => wasRemoved(document.path)
+        ? { ...document, path: undefined, lastModified: undefined, diskRevision: undefined, dirty: true }
+        : document);
+      documentsRef.current = next;
+      setDocuments(next);
+    }
+    setExternalPath((current) => wasRemoved(current) ? undefined : current);
+  }, [removeEntry]);
+
+  const deleteTreeEntry = useCallback(async (parentPath: string, entry: NativeDirectoryEntry) => {
+    if (!directoryTree) return;
+    try {
+      if (!await confirmDirectoryEntryRemoval(entry)) return;
+      await deleteDirectoryEntry(directoryTree.root.path, parentPath, entry);
+      applyDirectoryRemoval(parentPath, entry);
+      notify(`已删除 · ${entry.name}`);
+    } catch (error) {
+      notify(`删除失败 · ${String(error)}`);
+    }
+  }, [applyDirectoryRemoval, directoryTree, notify]);
+
+  useEffect(() => {
+    const unlisten = onDirectoryEntryRemoved(applyDirectoryRemoval);
+    return () => { void unlisten.then((stop) => stop()); };
+  }, [applyDirectoryRemoval]);
+
+  const applyDirectoryRename = useCallback((change: DirectoryEntryRename) => {
+    renameEntry(change);
+    const movedDocuments: Array<{ document: EditorDocument; previousPath: string }> = [];
+    const next = documentsRef.current.map((document) => {
+      const renamed = renameDocumentPath(document, change);
+      if (renamed !== document && document.path) movedDocuments.push({ document: renamed, previousPath: document.path });
+      return renamed;
+    });
+    if (movedDocuments.length > 0) {
+      documentsRef.current = next;
+      setDocuments(next);
+    }
+    closedTabs.current = closedTabs.current.map((tab) => ({ ...tab, document: renameDocumentPath(tab.document, change) }));
+    setExternalPath((path) => path && renamedEntryPath(path, change) ? undefined : path);
+    void Promise.all(movedDocuments.flatMap(({ document, previousPath }) => [
+      watchFile(document.path!, previousPath),
+      saveRecoverySnapshot(document),
+    ])).catch((error) => notify(`更新已重命名文件失败 · ${String(error)}`));
+  }, [notify, renameEntry]);
+
+  const renameTreeEntry = useCallback(async (parentPath: string | undefined, oldName: string, newName: string, isDirectory: boolean) => {
+    if (!directoryTree) throw new Error("请先打开目录");
+    const change = await renameDirectoryEntry(directoryTree.root.path, parentPath, oldName, newName, isDirectory);
+    applyDirectoryRename(change);
+  }, [applyDirectoryRename, directoryTree]);
+
+  useEffect(() => {
+    const unlisten = onDirectoryEntryRenamed(applyDirectoryRename);
+    return () => { void unlisten.then((stop) => stop()); };
+  }, [applyDirectoryRename]);
+
   const saveById = useCallback(async (id: string, saveAs = false, silent = false): Promise<boolean> => {
     const document = documentsRef.current.find((item) => item.id === id);
     if (!document) return false;
     if (document.pluginViewKey) return true;
     try {
-      const result = await saveDocumentFile(document, saveAs);
+      const result = await saveDocumentFile(document, saveAs, silent);
+      if (!result || (!saveAs && documentsRef.current.find((item) => item.id === id)?.path !== document.path)) return false;
       ignoreFileEventsUntil.current.set(result.path, Date.now() + 1200);
       const name = result.path.split(/[\\/]/).pop() ?? document.name;
       const nextDocuments: EditorDocument[] = documentsRef.current.map((item) => item.id === id ? {
@@ -738,6 +767,7 @@ export function App() {
         languageSource: "filename" as const,
         dirty: false,
         lastModified: result.modifiedMillis,
+        diskRevision: result.diskRevision,
       } : item);
       documentsRef.current = nextDocuments;
       setDocuments(nextDocuments);
@@ -869,6 +899,9 @@ export function App() {
     nextWorkspace = insertDocumentInGroup(nextWorkspace, targetGroupId, closed.document.id, closed.index);
     workspaceRef.current = nextWorkspace;
     setWorkspace(nextWorkspace);
+    if (closed.document.path) {
+      void watchFile(closed.document.path).catch((error) => notify(`监听文件失败 · ${String(error)}`));
+    }
   }, [notify]);
 
   const switchTab = useCallback((offset: -1 | 1) => {
@@ -1005,7 +1038,14 @@ export function App() {
     if (!document) return;
     try {
       const file = await readFileAtPath(externalPath, document.encoding);
-      updateDocument(document.id, (current) => ({ ...current, content: file.content, lineEnding: file.lineEnding, dirty: false, lastModified: file.modifiedMillis }));
+      updateDocument(document.id, (current) => ({
+        ...current,
+        content: file.content,
+        lineEnding: file.lineEnding,
+        dirty: false,
+        lastModified: file.modifiedMillis,
+        diskRevision: file.diskRevision,
+      }));
       notify("已重新加载外部版本");
     } catch (error) {
       notify(`重新加载失败 · ${String(error)}`);
@@ -1137,6 +1177,7 @@ export function App() {
               content: file.content,
               lineEnding: file.lineEnding,
               lastModified: file.modifiedMillis,
+              diskRevision: file.diskRevision,
             };
           } catch {
             return document;
@@ -1166,9 +1207,10 @@ export function App() {
   }, [notify]);
 
   useEffect(() => {
-    const unlistenPromise = onExternalFileChange((path) => {
+    const unlistenPromise = onExternalFileChange((path, diskRevision) => {
       if ((ignoreFileEventsUntil.current.get(path) ?? 0) > Date.now()) return;
-      if (documentsRef.current.some((document) => document.path === path)) setExternalPath(path);
+      const document = documentsRef.current.find((item) => item.path === path);
+      if (document && (diskRevision === null || diskRevision !== document.diskRevision)) setExternalPath(path);
     });
     return () => { void unlistenPromise.then((unlisten) => unlisten()); };
   }, []);
@@ -1258,7 +1300,7 @@ export function App() {
 
   useEffect(() => {
     const onCommandShortcut = (event: KeyboardEvent) => {
-      if (event.repeat || commandMenu || newPluginOpen || gotoOpen || settingsOpen) return;
+      if (event.repeat || commandMenu || newPluginOpen || gotoOpen || settingsOpen || document.querySelector(".directory-name-dialog[open]")) return;
       const shortcut = shortcutFromKeyboardEvent(event);
       if (!shortcut) return;
       const matched = shortcutCommands.find((candidate) => (
@@ -1385,6 +1427,7 @@ export function App() {
 
   useEffect(() => {
     const unlistenPromise = onAppMenu((command) => {
+      if (document.querySelector(".directory-name-dialog[open]")) return;
       switch (command) {
         case "format_document": {
           const format = commandEntries.find((item) => item.command.id === "format-document");
@@ -1411,7 +1454,14 @@ export function App() {
     if (activeDocument.path && !activeDocument.dirty) {
       try {
         const file = await readFileAtPath(activeDocument.path, encoding);
-        updateDocument(activeDocument.id, (current) => ({ ...current, content: file.content, encoding, lineEnding: file.lineEnding, lastModified: file.modifiedMillis }));
+        updateDocument(activeDocument.id, (current) => ({
+          ...current,
+          content: file.content,
+          encoding,
+          lineEnding: file.lineEnding,
+          lastModified: file.modifiedMillis,
+          diskRevision: file.diskRevision,
+        }));
         return;
       } catch {
         notify("无法用所选编码读取此文件");
@@ -1471,10 +1521,7 @@ export function App() {
         <Sidebar
           panel={sidebar}
           outline={outline}
-          openedDirectory={openedDirectory}
-          directoryEntries={directoryEntries}
-          expandedDirectories={expandedDirectories}
-          loadingDirectories={loadingDirectories}
+          directoryTree={directoryTree}
           activePath={activeDocument.path}
           recovery={recovery}
           width={sidebarWidth}
@@ -1487,9 +1534,12 @@ export function App() {
           onTogglePanel={toggleSidebar}
           onOpenFile={() => void openFile()}
           onOpenDirectory={() => void openDirectory()}
-          onToggleDirectory={(path) => void toggleDirectory(path)}
+          onToggleDirectory={toggleDirectory}
           onOpenDirectoryFile={(path) => void openDirectoryFile(path)}
-          onCloseDirectory={closeDirectory}
+          onCloseDirectory={closeTree}
+          onCreateDirectoryEntry={createTreeEntry}
+          onDeleteDirectoryEntry={(parentPath, entry) => void deleteTreeEntry(parentPath, entry)}
+          onRenameDirectoryEntry={renameTreeEntry}
           onGoto={(line) => goto(line)}
           onRestoreSnapshot={restoreSnapshot}
         />
@@ -1505,7 +1555,7 @@ export function App() {
               pluginExtensionRevision={pluginExtensionRevision}
               pluginViews={pluginViews}
               documentPluginViews={documentPluginViews}
-              openedDirectoryPath={openedDirectory?.path}
+              openedDirectoryPath={directoryTree?.root.path}
               tabDropTarget={tabDropTarget}
               tabDragPreview={tabDragPreview}
               fileDropTargetGroupId={fileDropTargetGroupId}
@@ -1629,7 +1679,7 @@ export function App() {
 
       {newPluginOpen && <div className="modal-scrim" onMouseDown={() => { if (!creatingPlugin) setNewPluginOpen(false); }}>
         <form
-          className="plugin-create-dialog"
+          className="name-dialog"
           onSubmit={(event) => { event.preventDefault(); void submitNewPlugin(); }}
           onMouseDown={(event) => event.stopPropagation()}
         >

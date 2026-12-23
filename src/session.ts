@@ -47,6 +47,7 @@ function parseDocument(value: unknown): EditorDocument | undefined {
     ...(typeof item.path === "string" ? { path: item.path } : {}),
     ...(typeof item.readOnly === "boolean" ? { readOnly: item.readOnly } : {}),
     ...(typeof item.lastModified === "number" ? { lastModified: item.lastModified } : {}),
+    ...(typeof item.diskRevision === "string" ? { diskRevision: item.diskRevision } : {}),
   };
 }
 

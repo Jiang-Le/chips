@@ -496,6 +496,9 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "notify",
+ "objc2",
+ "objc2-foundation",
+ "rustix",
  "serde",
  "serde_json",
  "tauri",
@@ -503,6 +506,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -17,27 +17,39 @@ export interface EditorDocument {
   readOnly?: boolean;
   pluginViewKey?: string;
   lastModified?: number;
+  diskRevision?: string;
 }
 
-export interface NativeTextFile {
+export interface DiskFileVersion {
+  modifiedMillis: number;
+  diskRevision: string;
+}
+
+export interface NativeTextFile extends DiskFileVersion {
   path: string;
   name: string;
   content: string;
   encoding: TextEncoding;
   lineEnding: LineEnding;
-  modifiedMillis: number;
 }
 
 export interface NativeDirectoryEntry {
   path: string;
   name: string;
   isDirectory: boolean;
+  canDelete: boolean;
 }
 
 export interface NativeDirectoryListing {
   path: string;
   name: string;
   entries: NativeDirectoryEntry[];
+}
+
+export interface DirectoryEntryRename {
+  parentPath: string;
+  previousPath: string;
+  entry: NativeDirectoryEntry;
 }
 
 export interface CursorInfo {

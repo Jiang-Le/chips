@@ -210,18 +210,21 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .plugin-errors { max-height: 110px; display: grid; gap: 5px; overflow: auto; padding: 7px 10px; border-top: 1px solid #303949; }
 .plugin-errors small { display: grid; gap: 2px; padding: 6px; border-radius: 5px; background: #3b2427; color: #d9968e; }
 
-.plugin-create-dialog { width: min(460px, calc(100vw - 40px)); display: grid; gap: 10px; padding: 15px; border: 1px solid #3b4658; border-radius: 10px; background: #1b222d; box-shadow: 0 22px 70px #000c; }
-.plugin-create-dialog > header { display: flex; align-items: center; justify-content: space-between; }
-.plugin-create-dialog > header strong { font-size: 13px; }
-.plugin-create-dialog > header button { width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: #7f8b9e; font-size: 17px; cursor: pointer; }
-.plugin-create-dialog label { color: #aeb9ca; font-size: 11px; font-weight: 600; }
-.plugin-create-dialog input { width: 100%; border: 1px solid #4a586f; outline: 0; border-radius: 7px; background: #0f1319; color: #edf2f8; padding: 9px 11px; font: 13px "IBM Plex Mono"; }
-.plugin-create-dialog input:focus { border-color: #eab24e; box-shadow: 0 0 0 3px #eab24e20; }
-.plugin-create-dialog p { margin: 0; color: #657185; font-size: 10px; line-height: 1.6; }
-.plugin-create-dialog > footer { display: flex; justify-content: flex-end; gap: 7px; padding-top: 4px; }
-.plugin-create-dialog > footer button { border: 1px solid #3b4658; border-radius: 6px; background: #252e3b; padding: 7px 11px; color: #aeb9ca; font-size: 10px; cursor: pointer; }
-.plugin-create-dialog > footer button.primary { border-color: #d2a142; background: #eab24e; color: #17130d; font-weight: 600; }
-.plugin-create-dialog button:disabled { opacity: .45; cursor: default; }
+.name-dialog { width: min(460px, calc(100vw - 40px)); display: grid; gap: 10px; padding: 15px; border: 1px solid #3b4658; border-radius: 10px; background: #1b222d; box-shadow: 0 22px 70px #000c; }
+.name-dialog > header { display: flex; align-items: center; justify-content: space-between; }
+.name-dialog > header strong { font-size: 13px; }
+.name-dialog > header button { width: 26px; height: 26px; border: 0; border-radius: 5px; background: transparent; color: #7f8b9e; font-size: 17px; cursor: pointer; }
+.name-dialog label { color: #aeb9ca; font-size: 11px; font-weight: 600; }
+.name-dialog input { width: 100%; border: 1px solid #4a586f; outline: 0; border-radius: 7px; background: #0f1319; color: #edf2f8; padding: 9px 11px; font: 13px "IBM Plex Mono"; }
+.name-dialog input:focus { border-color: #eab24e; box-shadow: 0 0 0 3px #eab24e20; }
+.name-dialog p { margin: 0; color: #657185; font-size: 10px; line-height: 1.6; }
+.name-dialog > footer { display: flex; justify-content: flex-end; gap: 7px; padding-top: 4px; }
+.name-dialog > footer button { border: 1px solid #3b4658; border-radius: 6px; background: #252e3b; padding: 7px 11px; color: #aeb9ca; font-size: 10px; cursor: pointer; }
+.name-dialog > footer button.primary { border-color: #d2a142; background: #eab24e; color: #17130d; font-weight: 600; }
+.name-dialog button:disabled { opacity: .45; cursor: default; }
+.directory-name-dialog { margin: 14vh auto 0; padding: 0; border: 0; background: transparent; color: inherit; }
+.directory-name-dialog::backdrop { background: #02040888; backdrop-filter: blur(2px); }
+.name-dialog .directory-name-error { color: #ef9b99; font-size: 12px; }
 
 .notification-card { position: fixed; z-index: 70; right: 18px; bottom: 40px; display: flex; align-items: center; gap: 8px; padding: 11px; border: 1px solid #3c475a; border-radius: 9px; background: #202733; box-shadow: 0 12px 50px #0009; }
 .notification-card > div { width: 210px; display: flex; flex-direction: column; gap: 2px; }
@@ -362,12 +365,18 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .app-shell[data-theme="light"] .document-plugin-view > header strong { color: #344155; }
 .app-shell[data-theme="light"] .modal-scrim { background: #4b556344; }
 .app-shell[data-theme="light"] .command-palette,
-.app-shell[data-theme="light"] .plugin-create-dialog,
+.app-shell[data-theme="light"] .name-dialog,
 .app-shell[data-theme="light"] .goto-dialog,
 .app-shell[data-theme="light"] .settings-panel,
 .app-shell[data-theme="light"] .tab-context-menu,
 .app-shell[data-theme="light"] .editor-context-menu { background: #ffffff; border-color: #cfd6e1; color: #253044; }
 .app-shell[data-theme="light"] .editor-context-menu button { color: #344155; }
+.app-shell[data-theme="light"] .directory-context-menu button:not(:hover):not(:focus-visible) { color: #344155; }
+.app-shell[data-theme="light"] .directory-name-dialog::backdrop { background: #4b556344; }
+.app-shell[data-theme="light"] .directory-name-dialog label { color: #344155; }
+.app-shell[data-theme="light"] .directory-name-dialog input { background: #fff; border-color: #cfd6e1; color: #253044; }
+.app-shell[data-theme="light"] .directory-name-dialog footer button:not(.primary) { background: #f1f4f8; border-color: #ccd4df; color: #344155; }
+.app-shell[data-theme="light"] .directory-name-error { color: #a32323; }
 .app-shell[data-theme="light"] .editor-context-menu button small { color: #738096; }
 .app-shell[data-theme="light"] .settings-header,
 .app-shell[data-theme="light"] .settings-navigation,

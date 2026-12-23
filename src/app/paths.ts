@@ -1,3 +1,5 @@
+import type { DirectoryEntryRename } from "../types";
+
 export function shortPath(path: string): string {
   const parts = path.split(/[\\/]/);
   return parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
@@ -25,6 +27,24 @@ export function breadcrumbPath(filePath: string, directoryPath?: string): string
     if (relative !== undefined) return relative;
   }
   return normalizedPath(filePath);
+}
+
+export function matchesDirectoryEntryPath(path: string, entry: { path: string; isDirectory: boolean }): boolean {
+  const windows = navigator.userAgent.includes("Windows");
+  const comparablePath = windows ? normalizedPath(path).toLowerCase() : path.replace(/\/+$/, "") || "/";
+  const comparableEntry = windows ? normalizedPath(entry.path).toLowerCase() : entry.path.replace(/\/+$/, "") || "/";
+  const prefix = comparableEntry.endsWith("/") ? comparableEntry : `${comparableEntry}/`;
+  return comparablePath === comparableEntry || (entry.isDirectory && comparablePath.startsWith(prefix));
+}
+
+export function renamedEntryPath(path: string, { previousPath, entry }: DirectoryEntryRename): string | undefined {
+  if (!matchesDirectoryEntryPath(path, { path: previousPath, isDirectory: entry.isDirectory })) return undefined;
+  if (matchesDirectoryEntryPath(path, { path: previousPath, isDirectory: false })) return entry.path;
+
+  const windows = navigator.userAgent.includes("Windows");
+  const source = windows ? normalizedPath(previousPath) : previousPath.replace(/\/+$/, "");
+  const suffix = (windows ? normalizedPath(path) : path).slice(source.length);
+  return entry.path + (windows ? suffix.replace(/\//g, "\\") : suffix);
 }
 
 export function wordCount(text: string): number {

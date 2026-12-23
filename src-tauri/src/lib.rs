@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     env, fs,
-    io::Write,
-    path::{Path, PathBuf},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
     process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -40,7 +40,8 @@ struct NativeTextFile {
     content: String,
     encoding: String,
     line_ending: String,
-    modified_millis: u64,
+    #[serde(flatten)]
+    version: DiskFileVersion,
 }
 
 #[derive(Serialize)]
@@ -61,12 +62,30 @@ struct TemporaryFileRequest {
     placeholder: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeDirectoryEntry {
     path: String,
     name: String,
     is_directory: bool,
+    can_delete: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryEntryRemoved {
+    parent_path: String,
+    entry: NativeDirectoryEntry,
+    source_window: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryEntryRenamed {
+    parent_path: String,
+    previous_path: String,
+    entry: NativeDirectoryEntry,
+    source_window: String,
 }
 
 #[derive(Serialize)]
@@ -80,12 +99,22 @@ struct NativeDirectoryListing {
 #[serde(rename_all = "camelCase")]
 struct WriteResult {
     path: String,
+    #[serde(flatten)]
+    version: DiskFileVersion,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiskFileVersion {
     modified_millis: u64,
+    disk_revision: String,
 }
 
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 struct FileChangedPayload {
     path: String,
+    disk_revision: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -132,6 +161,24 @@ fn modified_millis(path: &Path) -> Result<u64, String> {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis() as u64)
         .ok_or_else(|| "无法读取文件修改时间".to_string())
+}
+
+fn disk_file_version(metadata: &fs::Metadata) -> Result<DiskFileVersion, String> {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .ok_or_else(|| "无法读取文件修改时间".to_string())?;
+    let disk_revision = format!("{}:{}", modified.as_nanos(), metadata.len());
+    #[cfg(unix)]
+    let disk_revision = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{disk_revision}:{}:{}", metadata.dev(), metadata.ino())
+    };
+    Ok(DiskFileVersion {
+        modified_millis: modified.as_millis() as u64,
+        disk_revision,
+    })
 }
 
 fn encoding_for_label(label: &str) -> Result<&'static Encoding, String> {
@@ -205,7 +252,14 @@ fn read_text_file(
     preferred_encoding: Option<String>,
 ) -> Result<NativeTextFile, String> {
     let file_path = PathBuf::from(&path);
-    let bytes = fs::read(&file_path).map_err(|error| format!("读取文件失败: {error}"))?;
+    let mut file = fs::File::open(&file_path).map_err(|error| format!("读取文件失败: {error}"))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("读取文件属性失败: {error}"))?;
+    let version = disk_file_version(&metadata)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| format!("读取文件失败: {error}"))?;
     let (decoded, encoding) = decode_bytes(&bytes, preferred_encoding.as_deref())?;
     let (content, line_ending) = line_ending_and_normalized(decoded);
     let name = file_path
@@ -219,7 +273,7 @@ fn read_text_file(
         content,
         encoding,
         line_ending,
-        modified_millis: modified_millis(&file_path)?,
+        version,
     })
 }
 
@@ -361,10 +415,12 @@ fn read_directory(path: String) -> Result<NativeDirectoryListing, String> {
             let file_type = entry
                 .file_type()
                 .map_err(|error| format!("读取目录项类型失败: {error}"))?;
+            let path = entry.path();
             Ok(NativeDirectoryEntry {
-                path: entry.path().to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
                 name: entry.file_name().to_string_lossy().into_owned(),
                 is_directory: file_type.is_dir(),
+                can_delete: path.to_str().is_some(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -388,16 +444,280 @@ fn read_directory(path: String) -> Result<NativeDirectoryListing, String> {
     })
 }
 
+fn validate_entry_name(name: &str) -> Result<(), String> {
+    let mut components = Path::new(name).components();
+    if !matches!(components.next(), Some(Component::Normal(part)) if part == name)
+        || components.next().is_some()
+        || name.contains('\0')
+        || (cfg!(windows) && name.contains(':'))
+    {
+        return Err("请输入单个文件或目录名称".to_string());
+    }
+    Ok(())
+}
+
+fn validate_new_entry_name(name: &str) -> Result<(), String> {
+    validate_entry_name(name)?;
+    if name.trim().is_empty() || (cfg!(windows) && name.ends_with([' ', '.'])) {
+        return Err("文件或目录名称无效".to_string());
+    }
+    Ok(())
+}
+
+fn workspace_child_path(root: &str, parent: &str, name: &str) -> Result<PathBuf, String> {
+    validate_entry_name(name)?;
+    let root = Path::new(root);
+    let parent = Path::new(parent);
+    if !root.is_absolute() || !parent.is_absolute() {
+        return Err("工作目录路径无效".to_string());
+    }
+    let root = root
+        .canonicalize()
+        .map_err(|error| format!("无法访问工作目录: {error}"))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| format!("无法访问目标目录: {error}"))?;
+    if !parent.starts_with(&root) {
+        return Err("目标必须位于已打开的目录内".to_string());
+    }
+    Ok(parent.join(name))
+}
+
+#[tauri::command]
+fn create_directory_entry(
+    root: String,
+    parent: String,
+    name: String,
+    is_directory: bool,
+) -> Result<NativeDirectoryEntry, String> {
+    validate_new_entry_name(&name)?;
+    let target = workspace_child_path(&root, &parent, &name)?;
+    let result = if is_directory {
+        fs::create_dir(target)
+    } else {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(target)
+            .map(drop)
+    };
+    result.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("已存在同名文件或目录 “{name}”")
+        } else {
+            format!("新建失败: {error}")
+        }
+    })?;
+    Ok(NativeDirectoryEntry {
+        path: Path::new(&parent)
+            .join(&name)
+            .to_string_lossy()
+            .into_owned(),
+        name,
+        is_directory,
+        can_delete: true,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn remove_workspace_entry(target: &Path, is_directory: bool) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+
+    let path = target.to_str().ok_or_else(|| "目标路径无效".to_string())?;
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), is_directory);
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, None)
+            .map_err(|error| format!("无法移到废纸篓: {}", error.localizedDescription()))
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn remove_workspace_entry(target: &Path, is_directory: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    use std::os::windows::fs::FileTypeExt;
+
+    #[cfg(windows)]
+    if !is_directory
+        && fs::symlink_metadata(target).is_ok_and(|metadata| metadata.file_type().is_symlink_dir())
+    {
+        return fs::remove_dir(target).map_err(|error| format!("删除失败: {error}"));
+    }
+    let result = if is_directory {
+        fs::remove_dir_all(target)
+    } else {
+        fs::remove_file(target)
+    };
+    result.map_err(|error| format!("删除失败: {error}"))
+}
+
+#[tauri::command]
+fn delete_directory_entry(
+    window: WebviewWindow,
+    root: String,
+    parent: String,
+    name: String,
+    is_directory: bool,
+) -> Result<(), String> {
+    let target = workspace_child_path(&root, &parent, &name)?;
+    let metadata =
+        fs::symlink_metadata(&target).map_err(|error| format!("无法访问目标: {error}"))?;
+    if metadata.is_dir() != is_directory {
+        return Err("目标类型已变更，请重新打开目录后再试".to_string());
+    }
+    remove_workspace_entry(&target, is_directory)?;
+    let entry = NativeDirectoryEntry {
+        path: Path::new(&parent)
+            .join(&name)
+            .to_string_lossy()
+            .into_owned(),
+        name,
+        is_directory,
+        can_delete: true,
+    };
+    let _ = window.emit(
+        "directory-entry-removed",
+        DirectoryEntryRemoved {
+            parent_path: parent,
+            entry,
+            source_window: window.label().to_string(),
+        },
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_without_replacing(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+
+    renameat_with(CWD, source, CWD, destination, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+#[cfg(windows)]
+fn rename_without_replacing(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    let destination: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn rename_without_replacing(_source: &Path, _destination: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+fn rename_workspace_entry(
+    root: &str,
+    parent: Option<&str>,
+    name: &str,
+    new_name: &str,
+    is_directory: bool,
+) -> Result<(String, String, NativeDirectoryEntry), String> {
+    validate_new_entry_name(new_name)?;
+    let rename_root = parent.is_none();
+    let (parent, previous_path, source) = if let Some(parent) = parent {
+        (
+            Path::new(parent),
+            Path::new(parent).join(name),
+            workspace_child_path(root, parent, name)?,
+        )
+    } else {
+        let root = Path::new(root);
+        if !is_directory
+            || !root.is_absolute()
+            || root.file_name().and_then(|part| part.to_str()) != Some(name)
+        {
+            return Err("所选根目录无法重命名".to_string());
+        }
+        let parent = root
+            .parent()
+            .ok_or_else(|| "所选根目录无法重命名".to_string())?;
+        let canonical_parent = parent
+            .canonicalize()
+            .map_err(|error| format!("无法访问上一级目录: {error}"))?;
+        (parent, root.to_path_buf(), canonical_parent.join(name))
+    };
+    let metadata = if rename_root {
+        fs::metadata(&source)
+    } else {
+        fs::symlink_metadata(&source)
+    }
+    .map_err(|error| format!("无法访问目标: {error}"))?;
+    if metadata.is_dir() != is_directory {
+        return Err("目标类型已变更，请重新打开目录后再试".to_string());
+    }
+    if name != new_name {
+        rename_without_replacing(&source, &source.with_file_name(new_name)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("已存在同名文件或目录 “{new_name}”")
+            } else {
+                format!("重命名失败: {error}")
+            }
+        })?;
+    }
+    Ok((
+        parent.to_string_lossy().into_owned(),
+        previous_path.to_string_lossy().into_owned(),
+        NativeDirectoryEntry {
+            path: parent.join(new_name).to_string_lossy().into_owned(),
+            name: new_name.to_string(),
+            is_directory,
+            can_delete: true,
+        },
+    ))
+}
+
+#[tauri::command]
+fn rename_directory_entry(
+    window: WebviewWindow,
+    root: String,
+    parent: Option<String>,
+    name: String,
+    new_name: String,
+    is_directory: bool,
+) -> Result<DirectoryEntryRenamed, String> {
+    let (parent_path, previous_path, entry) =
+        rename_workspace_entry(&root, parent.as_deref(), &name, &new_name, is_directory)?;
+    let change = DirectoryEntryRenamed {
+        parent_path,
+        previous_path,
+        entry,
+        source_window: window.label().to_string(),
+    };
+    if name != new_name {
+        let _ = window.emit("directory-entry-renamed", change.clone());
+    }
+    Ok(change)
+}
+
 #[tauri::command]
 fn write_text_file(
     path: String,
     content: String,
     encoding: String,
     line_ending: String,
-) -> Result<WriteResult, String> {
+    only_if_exists: Option<bool>,
+) -> Result<Option<WriteResult>, String> {
     let target = PathBuf::from(&path);
     let parent = target.parent().ok_or_else(|| "保存路径无效".to_string())?;
-    fs::create_dir_all(parent).map_err(|error| format!("无法创建目标目录: {error}"))?;
+    if only_if_exists == Some(true) {
+        match fs::metadata(&target) {
+            Ok(_) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("无法访问目标文件: {error}")),
+        }
+    } else {
+        fs::create_dir_all(parent).map_err(|error| format!("无法创建目标目录: {error}"))?;
+    }
     let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
     let output = if line_ending == "CRLF" {
         normalized.replace('\n', "\r\n")
@@ -419,20 +739,24 @@ fn write_text_file(
         .as_file_mut()
         .sync_all()
         .map_err(|error| format!("同步失败: {error}"))?;
-    temporary
+    let saved_file = temporary
         .persist(&target)
         .map_err(|error| format!("替换目标文件失败: {}", error.error))?;
+    let metadata = saved_file
+        .metadata()
+        .map_err(|error| format!("读取文件属性失败: {error}"))?;
 
-    Ok(WriteResult {
+    Ok(Some(WriteResult {
         path,
-        modified_millis: modified_millis(&target)?,
-    })
+        version: disk_file_version(&metadata)?,
+    }))
 }
 
 #[tauri::command]
 fn watch_file(
     window: WebviewWindow,
     path: String,
+    previous_path: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let key = format!("{}::{path}", window.label());
@@ -440,7 +764,10 @@ fn watch_file(
         .watchers
         .lock()
         .map_err(|_| "文件监听器状态不可用".to_string())?;
-    if watchers.contains_key(&key) {
+    if let Some(previous_path) = previous_path {
+        watchers.remove(&format!("{}::{previous_path}", window.label()));
+        watchers.remove(&key);
+    } else if watchers.contains_key(&key) {
         return Ok(());
     }
 
@@ -463,10 +790,15 @@ fn watch_file(
                     EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
                 )
             {
+                let disk_revision = fs::metadata(&watched_path)
+                    .ok()
+                    .and_then(|metadata| disk_file_version(&metadata).ok())
+                    .map(|version| version.disk_revision);
                 let _ = event_window.emit(
                     "external-file-change",
                     FileChangedPayload {
                         path: watched_payload.clone(),
+                        disk_revision,
                     },
                 );
             }
@@ -1292,6 +1624,9 @@ pub fn run() {
             file_exists,
             execute_command,
             read_directory,
+            create_directory_entry,
+            delete_directory_entry,
+            rename_directory_entry,
             write_text_file,
             watch_file,
             new_window,
@@ -1362,6 +1697,119 @@ mod tests {
         assert!(!file_exists(
             temporary.path().to_string_lossy().into_owned()
         ));
+    }
+
+    #[test]
+    fn disk_revision_matches_a_newly_opened_file_and_changes_after_a_write() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().to_str().unwrap();
+        let entry =
+            create_directory_entry(root.into(), root.into(), "new.js".into(), false).unwrap();
+        let opened = read_text_file(entry.path.clone(), None).unwrap();
+        let read_revision = || {
+            disk_file_version(&fs::metadata(&entry.path).unwrap())
+                .unwrap()
+                .disk_revision
+        };
+        assert_eq!(read_revision(), opened.version.disk_revision);
+
+        fs::write(&entry.path, "external edit").unwrap();
+        assert_ne!(read_revision(), opened.version.disk_revision);
+
+        let saved = write_text_file(
+            entry.path.clone(),
+            "saved".into(),
+            "utf-8".into(),
+            "LF".into(),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(read_revision(), saved.version.disk_revision);
+    }
+
+    #[test]
+    fn creates_workspace_entries_without_overwriting_or_leaving_the_root() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root_path = temporary.path().join("workspace");
+        fs::create_dir(&root_path).unwrap();
+        let root = root_path.to_str().unwrap();
+        let folder =
+            create_directory_entry(root.into(), root.into(), "子目录".into(), true).unwrap();
+        let file = create_directory_entry(root.into(), folder.path.clone(), ".notes".into(), false)
+            .unwrap();
+        assert!(fs::read(&file.path).unwrap().is_empty());
+        fs::write(&file.path, "preserve me").unwrap();
+        assert!(create_directory_entry(root.into(), folder.path, ".notes".into(), false).is_err());
+        assert_eq!(fs::read_to_string(&file.path).unwrap(), "preserve me");
+        for name in [".", "..", "../outside", "child/", "child/file", " "] {
+            assert!(create_directory_entry(root.into(), root.into(), name.into(), false).is_err());
+        }
+        assert!(workspace_child_path(root, temporary.path().to_str().unwrap(), "outside").is_err());
+        #[cfg(unix)]
+        {
+            let link = root_path.join("outside-link");
+            std::os::unix::fs::symlink(temporary.path(), &link).unwrap();
+            assert!(workspace_child_path(root, link.to_str().unwrap(), "outside").is_err());
+        }
+    }
+
+    #[test]
+    fn automatic_save_does_not_recreate_removed_files_or_directories() {
+        let temporary = tempfile::tempdir().unwrap();
+        let folder = temporary.path().join("removed");
+        let file = folder.join("notes.txt");
+        let result = write_text_file(
+            file.to_str().unwrap().into(),
+            "unsaved edits".into(),
+            "utf-8".into(),
+            "LF".into(),
+            Some(true),
+        )
+        .unwrap();
+        assert!(result.is_none());
+        assert!(!folder.exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn renames_files_and_directories_without_overwriting() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root_path = temporary.path().join("workspace");
+        let directory = root_path.join("nested");
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("first.txt"), "keep content").unwrap();
+        fs::write(directory.join("existing.txt"), "do not overwrite").unwrap();
+        let root = root_path.to_str().unwrap();
+        let parent = directory.to_str().unwrap();
+        assert!(
+            rename_workspace_entry(root, Some(parent), "first.txt", "existing.txt", false).is_err()
+        );
+        assert!(
+            rename_workspace_entry(root, Some(parent), "first.txt", "../outside.txt", false)
+                .is_err()
+        );
+        let (_, old_path, moved) =
+            rename_workspace_entry(root, Some(parent), "first.txt", "新文件.md", false).unwrap();
+        assert!(!Path::new(&old_path).exists());
+        assert_eq!(fs::read_to_string(&moved.path).unwrap(), "keep content");
+        assert_eq!(
+            fs::read_to_string(directory.join("existing.txt")).unwrap(),
+            "do not overwrite"
+        );
+
+        fs::create_dir(root_path.join("occupied")).unwrap();
+        assert!(rename_workspace_entry(root, Some(root), "nested", "occupied", true).is_err());
+        let (_, _, moved_folder) =
+            rename_workspace_entry(root, Some(root), "nested", "Nested", true).unwrap();
+        assert!(Path::new(&moved_folder.path).join("新文件.md").is_file());
+        let (_, _, moved_root) =
+            rename_workspace_entry(root, None, "workspace", "renamed", true).unwrap();
+        assert!(!root_path.exists());
+        assert!(Path::new(&moved_root.path)
+            .join("Nested")
+            .join("新文件.md")
+            .is_file());
     }
 
     #[test]

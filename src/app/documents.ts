@@ -1,5 +1,6 @@
 import { inferLanguageFromContent, languageFromName } from "../editor/languages";
-import type { EditorDocument, NativeTextFile } from "../types";
+import type { DirectoryEntryRename, EditorDocument, NativeTextFile } from "../types";
+import { renamedEntryPath } from "./paths";
 
 export function newId(): string {
   return crypto.randomUUID();
@@ -30,6 +31,7 @@ export function documentFromNative(file: NativeTextFile): EditorDocument {
     languageSource: "filename",
     dirty: false,
     lastModified: file.modifiedMillis,
+    diskRevision: file.diskRevision,
   };
 }
 
@@ -41,5 +43,19 @@ export function normalizeDocumentLanguage(document: EditorDocument): EditorDocum
       ? inferLanguageFromContent(document.content)
       : document.language,
     languageSource,
+  };
+}
+
+export function renameDocumentPath(document: EditorDocument, change: DirectoryEntryRename): EditorDocument {
+  if (!document.path) return document;
+  const path = renamedEntryPath(document.path, change);
+  if (!path || path === document.path) return document;
+  if (change.entry.isDirectory) return { ...document, path };
+  const name = change.entry.name;
+  return {
+    ...document,
+    path,
+    name,
+    language: document.languageSource === "filename" ? languageFromName(name) : document.language,
   };
 }

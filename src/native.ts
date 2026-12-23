@@ -6,6 +6,9 @@ import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import type { WorkspaceSession } from "./session";
 import type {
   EditorDocument,
+  DiskFileVersion,
+  DirectoryEntryRename,
+  NativeDirectoryEntry,
   NativeDirectoryListing,
   NativeTextFile,
   RecoverySnapshot,
@@ -47,6 +50,42 @@ export async function readDirectory(path: string): Promise<NativeDirectoryListin
   return invoke<NativeDirectoryListing>("read_directory", { path });
 }
 
+export async function createDirectoryEntry(root: string, parent: string, name: string, isDirectory: boolean) {
+  return invoke<NativeDirectoryEntry>("create_directory_entry", { root, parent, name, isDirectory });
+}
+
+export async function confirmDirectoryEntryRemoval(entry: NativeDirectoryEntry): Promise<boolean> {
+  const useTrash = navigator.userAgent.includes("Mac");
+  const action = useTrash ? "移到废纸篓" : "永久删除";
+  const message = `确定将“${entry.name}”${entry.isDirectory ? "及其中的所有内容" : ""}${action}吗？`;
+  if (!isTauri) return window.confirm(message);
+  return confirm(message, { title: action, kind: "warning", okLabel: action, cancelLabel: "取消" });
+}
+
+export async function deleteDirectoryEntry(root: string, parent: string, entry: NativeDirectoryEntry) {
+  await invoke("delete_directory_entry", { root, parent, name: entry.name, isDirectory: entry.isDirectory });
+}
+
+export async function onDirectoryEntryRemoved(callback: (parentPath: string, entry: NativeDirectoryEntry) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  const windowLabel = getCurrentWebviewWindow().label;
+  return listen<{ parentPath: string; entry: NativeDirectoryEntry; sourceWindow: string }>("directory-entry-removed", ({ payload }) => {
+    if (payload.sourceWindow !== windowLabel) callback(payload.parentPath, payload.entry);
+  });
+}
+
+export async function renameDirectoryEntry(root: string, parent: string | undefined, name: string, newName: string, isDirectory: boolean) {
+  return invoke<DirectoryEntryRename>("rename_directory_entry", { root, parent, name, newName, isDirectory });
+}
+
+export async function onDirectoryEntryRenamed(callback: (change: DirectoryEntryRename) => void): Promise<UnlistenFn> {
+  if (!isTauri) return () => undefined;
+  const windowLabel = getCurrentWebviewWindow().label;
+  return listen<DirectoryEntryRename & { sourceWindow: string }>("directory-entry-renamed", ({ payload }) => {
+    if (payload.sourceWindow !== windowLabel) callback(payload);
+  });
+}
+
 export async function readFileAtPath(path: string, preferredEncoding?: TextEncoding): Promise<NativeTextFile> {
   return invoke<NativeTextFile>("read_text_file", { path, preferredEncoding });
 }
@@ -85,7 +124,7 @@ export async function executeCommand(
   });
 }
 
-export async function saveDocumentFile(document: EditorDocument, saveAs = false): Promise<{ path: string; modifiedMillis: number }> {
+export async function saveDocumentFile(document: EditorDocument, saveAs = false, onlyIfExists = false) {
   if (!isTauri) throw new Error("请在 Tauri 桌面窗口中保存文件");
   let path = document.path;
   if (!path || saveAs) {
@@ -93,22 +132,24 @@ export async function saveDocumentFile(document: EditorDocument, saveAs = false)
     if (!selected) throw new DOMException("用户取消了保存", "AbortError");
     path = selected;
   }
-  const result = await invoke<{ path: string; modifiedMillis: number }>("write_text_file", {
+  return invoke<({ path: string } & DiskFileVersion) | null>("write_text_file", {
     path,
     content: document.content,
     encoding: document.encoding,
     lineEnding: document.lineEnding,
+    onlyIfExists,
   });
-  return result;
 }
 
-export async function watchFile(path: string): Promise<void> {
-  if (isTauri) await invoke("watch_file", { path });
+export async function watchFile(path: string, previousPath?: string): Promise<void> {
+  if (isTauri) await invoke("watch_file", { path, previousPath });
 }
 
-export async function onExternalFileChange(callback: (path: string) => void): Promise<UnlistenFn> {
+export async function onExternalFileChange(callback: (path: string, diskRevision: string | null) => void): Promise<UnlistenFn> {
   if (!isTauri) return () => undefined;
-  return listen<{ path: string }>("external-file-change", (event) => callback(event.payload.path));
+  return listen<{ path: string; diskRevision: string | null }>("external-file-change", ({ payload }) => {
+    callback(payload.path, payload.diskRevision);
+  });
 }
 
 export async function createWindow(): Promise<void> {
