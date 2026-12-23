@@ -63,6 +63,7 @@ body.sidebar-resizing * { cursor: col-resize !important; user-select: none !impo
 .empty-state { padding: 22px 10px; color: #596579; font-size: 11px; line-height: 1.6; text-align: center; }
 .empty-state.compact { padding: 10px; }
 .file-sidebar-content { height: calc(100% - 45px); overflow: auto; }
+.chips-directory-help { margin: 12px; color: #7e899b; font-size: 11px; line-height: 1.7; }
 .directory-section { padding: 6px 0 8px; border-bottom: 1px solid #222a36; }
 .directory-root-row { display: flex; align-items: center; }
 .directory-root,
@@ -356,6 +357,12 @@ body.tab-dragging * { cursor: grabbing !important; user-select: none !important;
 .app-shell[data-theme="light"] .activity-rail,
 .app-shell[data-theme="light"] .sidebar,
 .app-shell[data-theme="light"] .settings-navigation { background: #f3f5f8; border-color: #d7dde6; }
+.app-shell[data-theme="light"] .directory-section { border-color: #d7dde6; }
+.app-shell[data-theme="light"] .directory-root,
+.app-shell[data-theme="light"] .directory-entry { color: #46546a; }
+.app-shell[data-theme="light"] .directory-root:hover,
+.app-shell[data-theme="light"] .directory-entry:hover { background: #e4e9f1; color: #253044; }
+.app-shell[data-theme="light"] .directory-entry.active { background: #dce5f3; color: #253044; }
 .app-shell[data-theme="light"] .group-tab { background: #e8ecf2; border-color: #d7dde6; color: #69768a; }
 .app-shell[data-theme="light"] .group-tab.active { background: #ffffff; color: #253044; }
 .app-shell[data-theme="light"] .statusbar,

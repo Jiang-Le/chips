@@ -1,7 +1,7 @@
 import type { EditorDocument } from "../types";
 import type { PluginView } from "../plugins/sdk";
 
-export type SidebarPanel = "files" | "outline" | "recovery";
+export type SidebarPanel = "chips" | "files" | "outline" | "recovery";
 
 export interface DocumentPluginView {
   view: PluginView;

@@ -20,6 +20,8 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
+mod chips_directory;
+
 #[derive(Default)]
 struct AppState {
     watchers: Mutex<HashMap<String, RecommendedWatcher>>,
@@ -1489,6 +1491,13 @@ pub fn run() {
                 .items(&[&find, &goto_line])
                 .build()?;
 
+            let chips_files = MenuItem::with_id(
+                handle,
+                "sidebar_chips",
+                "Chips 文件",
+                true,
+                Some("CmdOrCtrl+Shift+E"),
+            )?;
             let recent_files =
                 MenuItem::with_id(handle, "sidebar_files", "文件侧边栏", true, None::<&str>)?;
             let outline =
@@ -1523,7 +1532,7 @@ pub fn run() {
                 Some("CmdOrCtrl+\\"),
             )?;
             let view_menu = SubmenuBuilder::new(handle, "视图")
-                .items(&[&recent_files, &outline, &recovery])
+                .items(&[&chips_files, &recent_files, &outline, &recovery])
                 .separator()
                 .items(&[&word_wrap, &auto_save])
                 .separator()
@@ -1624,6 +1633,9 @@ pub fn run() {
             file_exists,
             execute_command,
             read_directory,
+            chips_directory::read_chips_directory,
+            chips_directory::watch_chips_directory,
+            chips_directory::reveal_chips_directory,
             create_directory_entry,
             delete_directory_entry,
             rename_directory_entry,

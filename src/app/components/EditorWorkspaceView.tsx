@@ -9,7 +9,7 @@ import type { PluginContext, PluginView } from "../../plugins/sdk";
 import type { EditorDocument, EditorPreferences, CursorInfo } from "../../types";
 import type { DocumentPluginView } from "../types";
 import type { PointerDrag, TabDragPreview, TabDropTarget } from "../dragDrop";
-import { breadcrumbPath } from "../paths";
+import { breadcrumbPath, relativePath } from "../paths";
 
 interface EditorWorkspaceViewProps {
   workspace: EditorWorkspace;
@@ -21,6 +21,7 @@ interface EditorWorkspaceViewProps {
   pluginViews: Map<string, PluginView>;
   documentPluginViews: Map<string, DocumentPluginView>;
   openedDirectoryPath?: string;
+  chipsDirectoryPath?: string;
   tabDropTarget?: TabDropTarget;
   tabDragPreview?: TabDragPreview;
   fileDropTargetGroupId?: string;
@@ -38,9 +39,15 @@ interface EditorWorkspaceViewProps {
   onPluginViewError: (viewKey: string, error: unknown) => void;
 }
 
-function Breadcrumb({ document, openedDirectoryPath }: { document?: EditorDocument; openedDirectoryPath?: string }) {
+function Breadcrumb({ document, openedDirectoryPath, chipsDirectoryPath }: {
+  document?: EditorDocument;
+  openedDirectoryPath?: string;
+  chipsDirectoryPath?: string;
+}) {
   if (!document?.path) return null;
-  const displayPath = breadcrumbPath(document.path, openedDirectoryPath);
+  const filePath = document.path;
+  const directoryPath = [openedDirectoryPath, chipsDirectoryPath].find((path) => path && relativePath(filePath, path) !== undefined);
+  const displayPath = breadcrumbPath(filePath, directoryPath);
   const parts = displayPath.split("/").filter(Boolean);
   return <div className="editor-breadcrumb" title={displayPath}>
     {displayPath.startsWith("/") && <span className="breadcrumb-part root">/</span>}
@@ -61,6 +68,7 @@ export function EditorWorkspaceView({
   pluginViews,
   documentPluginViews,
   openedDirectoryPath,
+  chipsDirectoryPath,
   tabDropTarget,
   tabDragPreview,
   fileDropTargetGroupId,
@@ -156,7 +164,7 @@ export function EditorWorkspaceView({
         </div>)}
       </div>
 
-      <Breadcrumb document={groupActiveDocument} openedDirectoryPath={openedDirectoryPath} />
+      <Breadcrumb document={groupActiveDocument} openedDirectoryPath={openedDirectoryPath} chipsDirectoryPath={chipsDirectoryPath} />
 
       <div className="group-editor-stack">
         {groupDocuments.map((document) => {

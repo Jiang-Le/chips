@@ -42,6 +42,7 @@ import {
   readDirectory,
   readFileAtPath,
   renameDirectoryEntry,
+  revealChipsDirectory,
   revealPluginDirectory,
   saveDocumentFile,
   saveRecoverySnapshot,
@@ -103,11 +104,12 @@ import {
 import { blankDocument, documentFromNative, newId, normalizeDocumentLanguage, renameDocumentPath } from "./app/documents";
 import { matchesDirectoryEntryPath, renamedEntryPath, shortPath } from "./app/paths";
 import { editorGroupAtPoint, fileDropClientPoint, tabDropTargetAtPoint, type PointerDrag, type TabDropTarget } from "./app/dragDrop";
-import type { ClosedTab, DocumentPluginView } from "./app/types";
+import type { ClosedTab, DocumentPluginView, SidebarPanel } from "./app/types";
 import { Sidebar } from "./app/components/Sidebar";
 import { StatusBar } from "./app/components/StatusBar";
 import { EditorWorkspaceView } from "./app/components/EditorWorkspaceView";
 import { useDirectoryTree } from "./app/useDirectoryTree";
+import { useChipsDirectory } from "./app/useChipsDirectory";
 import {
   onAppSettingsChange,
   persistAppSettingsChange,
@@ -124,7 +126,7 @@ export function App() {
     ...storedJson<Partial<EditorPreferences>>(PREFS_KEY, {}),
   }));
   const [recovery, setRecovery] = useState<RecoverySnapshot[]>([]);
-  const [sidebar, setSidebar] = useState<"files" | "outline" | "recovery" | null>(null);
+  const [sidebar, setSidebar] = useState<SidebarPanel | null>("chips");
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const storedWidth = storedJson<unknown>(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH);
     return clampSidebarWidth(typeof storedWidth === "number" ? storedWidth : DEFAULT_SIDEBAR_WIDTH);
@@ -243,7 +245,11 @@ export function App() {
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(undefined), 2400);
   }, []);
-  const { tree: directoryTree, showTree, closeTree, toggleDirectory, createEntry, removeEntry, renameEntry } = useDirectoryTree(notify);
+  const directory = useDirectoryTree(notify);
+  const { tree: directoryTree, showTree, closeTree, removeEntry, renameEntry } = directory;
+  const chipsDirectory = useChipsDirectory(notify);
+  const { removeEntry: removeChipsEntry, renameEntry: renameChipsEntry } = chipsDirectory;
+  const activeDirectory = sidebar === "chips" ? chipsDirectory : directory;
 
   const persistCurrentSession = useCallback(async () => {
     await saveWorkspaceSession(createWorkspaceSession(documentsRef.current, workspaceRef.current));
@@ -497,7 +503,7 @@ export function App() {
     setTabMenu(undefined);
   }, []);
 
-  const toggleSidebar = useCallback((panel: "files" | "outline" | "recovery") => {
+  const toggleSidebar = useCallback((panel: SidebarPanel) => {
     setSidebar((current) => current === panel ? null : panel);
   }, []);
 
@@ -684,13 +690,22 @@ export function App() {
     }
   }, [notify, openNative]);
 
+  const showChipsDirectory = useCallback(async () => {
+    try {
+      await revealChipsDirectory();
+    } catch (error) {
+      notify(`打开 Chips 文件目录失败 · ${String(error)}`);
+    }
+  }, [notify]);
+
   const createTreeEntry = useCallback(async (parentPath: string, name: string, isDirectory: boolean) => {
-    const entry = await createEntry(parentPath, name, isDirectory);
+    const entry = await activeDirectory.createEntry(parentPath, name, isDirectory);
     if (entry && !entry.isDirectory) await openDirectoryFile(entry.path);
-  }, [createEntry, openDirectoryFile]);
+  }, [activeDirectory.createEntry, openDirectoryFile]);
 
   const applyDirectoryRemoval = useCallback((parentPath: string, entry: NativeDirectoryEntry) => {
     removeEntry(parentPath, entry);
+    removeChipsEntry(parentPath, entry);
     const wasRemoved = (path?: string) => path !== undefined && matchesDirectoryEntryPath(path, entry);
     if (documentsRef.current.some((document) => wasRemoved(document.path))) {
       const next = documentsRef.current.map((document) => wasRemoved(document.path)
@@ -700,19 +715,19 @@ export function App() {
       setDocuments(next);
     }
     setExternalPath((current) => wasRemoved(current) ? undefined : current);
-  }, [removeEntry]);
+  }, [removeEntry, removeChipsEntry]);
 
   const deleteTreeEntry = useCallback(async (parentPath: string, entry: NativeDirectoryEntry) => {
-    if (!directoryTree) return;
+    if (!activeDirectory.tree) return;
     try {
       if (!await confirmDirectoryEntryRemoval(entry)) return;
-      await deleteDirectoryEntry(directoryTree.root.path, parentPath, entry);
+      await deleteDirectoryEntry(activeDirectory.tree.root.path, parentPath, entry);
       applyDirectoryRemoval(parentPath, entry);
       notify(`已删除 · ${entry.name}`);
     } catch (error) {
       notify(`删除失败 · ${String(error)}`);
     }
-  }, [applyDirectoryRemoval, directoryTree, notify]);
+  }, [activeDirectory.tree, applyDirectoryRemoval, notify]);
 
   useEffect(() => {
     const unlisten = onDirectoryEntryRemoved(applyDirectoryRemoval);
@@ -721,6 +736,7 @@ export function App() {
 
   const applyDirectoryRename = useCallback((change: DirectoryEntryRename) => {
     renameEntry(change);
+    renameChipsEntry(change);
     const movedDocuments: Array<{ document: EditorDocument; previousPath: string }> = [];
     const next = documentsRef.current.map((document) => {
       const renamed = renameDocumentPath(document, change);
@@ -737,13 +753,13 @@ export function App() {
       watchFile(document.path!, previousPath),
       saveRecoverySnapshot(document),
     ])).catch((error) => notify(`更新已重命名文件失败 · ${String(error)}`));
-  }, [notify, renameEntry]);
+  }, [notify, renameEntry, renameChipsEntry]);
 
   const renameTreeEntry = useCallback(async (parentPath: string | undefined, oldName: string, newName: string, isDirectory: boolean) => {
-    if (!directoryTree) throw new Error("请先打开目录");
-    const change = await renameDirectoryEntry(directoryTree.root.path, parentPath, oldName, newName, isDirectory);
+    if (!activeDirectory.tree) throw new Error("请先打开目录");
+    const change = await renameDirectoryEntry(activeDirectory.tree.root.path, parentPath, oldName, newName, isDirectory);
     applyDirectoryRename(change);
-  }, [applyDirectoryRename, directoryTree]);
+  }, [activeDirectory.tree, applyDirectoryRename]);
 
   useEffect(() => {
     const unlisten = onDirectoryEntryRenamed(applyDirectoryRename);
@@ -954,6 +970,7 @@ export function App() {
       case "add_cursor_below": if (view) addCursorBelow(view); break;
       case "previous_tab": switchTab(-1); break;
       case "next_tab": switchTab(1); break;
+      case "sidebar_chips": toggleSidebar("chips"); break;
       case "sidebar_files": toggleSidebar("files"); break;
       case "sidebar_outline": toggleSidebar("outline"); break;
       case "sidebar_recovery": toggleSidebar("recovery"); break;
@@ -1521,7 +1538,11 @@ export function App() {
         <Sidebar
           panel={sidebar}
           outline={outline}
-          directoryTree={directoryTree}
+          directoryTree={activeDirectory.tree}
+          chipsLoading={chipsDirectory.loading}
+          chipsError={chipsDirectory.error}
+          onRefreshChipsDirectory={() => void chipsDirectory.refresh()}
+          onRevealChipsDirectory={() => void showChipsDirectory()}
           activePath={activeDocument.path}
           recovery={recovery}
           width={sidebarWidth}
@@ -1534,7 +1555,7 @@ export function App() {
           onTogglePanel={toggleSidebar}
           onOpenFile={() => void openFile()}
           onOpenDirectory={() => void openDirectory()}
-          onToggleDirectory={toggleDirectory}
+          onToggleDirectory={activeDirectory.toggleDirectory}
           onOpenDirectoryFile={(path) => void openDirectoryFile(path)}
           onCloseDirectory={closeTree}
           onCreateDirectoryEntry={createTreeEntry}
@@ -1556,6 +1577,7 @@ export function App() {
               pluginViews={pluginViews}
               documentPluginViews={documentPluginViews}
               openedDirectoryPath={directoryTree?.root.path}
+              chipsDirectoryPath={chipsDirectory.tree?.root.path}
               tabDropTarget={tabDropTarget}
               tabDragPreview={tabDragPreview}
               fileDropTargetGroupId={fileDropTargetGroupId}

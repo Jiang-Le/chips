@@ -7,7 +7,8 @@ interface DirectoryTreeProps {
   activePath?: string;
   onToggleDirectory: (path: string) => void;
   onOpenFile: (path: string) => void;
-  onClose: () => void;
+  onClose?: () => void;
+  allowRootRename?: boolean;
   onCreate: (parentPath: string, name: string, isDirectory: boolean) => Promise<void>;
   onDelete: (parentPath: string, entry: NativeDirectoryEntry) => void;
   onRename: (parentPath: string | undefined, oldName: string, newName: string, isDirectory: boolean) => Promise<void>;
@@ -116,7 +117,7 @@ function EntryNameDialog({
   </dialog>;
 }
 
-export function DirectoryTree({ tree, activePath, onToggleDirectory, onOpenFile, onClose, onCreate, onDelete, onRename }: DirectoryTreeProps) {
+export function DirectoryTree({ tree, activePath, onToggleDirectory, onOpenFile, onClose, allowRootRename = true, onCreate, onDelete, onRename }: DirectoryTreeProps) {
   const { root } = tree;
   const [menu, setMenu] = useState<{ target: MenuTarget; x: number; y: number; trigger: HTMLButtonElement }>();
   const [nameRequest, setNameRequest] = useState<{ isDirectory: boolean; initialName?: string; submit: (name: string) => Promise<void> }>();
@@ -162,7 +163,7 @@ export function DirectoryTree({ tree, activePath, onToggleDirectory, onOpenFile,
   };
   const canCreate = menu && (!menu.target.entry || (menu.target.entry.isDirectory && menu.target.entry.canDelete));
   const editableEntry = menu?.target.entry?.canDelete ? menu.target.entry : undefined;
-  const canRename = menu && (editableEntry || (!menu.target.entry && root.name !== root.path));
+  const canRename = menu && (editableEntry || (allowRootRename && !menu.target.entry && root.name !== root.path));
 
   const startRename = (target: MenuTarget) => {
     const isDirectory = target.entry?.isDirectory ?? true;
@@ -185,7 +186,7 @@ export function DirectoryTree({ tree, activePath, onToggleDirectory, onOpenFile,
             if (menu?.trigger === event.currentTarget) setMenu(undefined);
             else showContextMenu(event, { path: root.path });
           }}>⋯</button>
-        <button className="directory-close" title="关闭目录" aria-label={`关闭目录 ${root.name}`} onClick={onClose}>×</button>
+        {onClose && <button className="directory-close" title="关闭目录" aria-label={`关闭目录 ${root.name}`} onClick={onClose}>×</button>}
       </div>
       {rootExpanded && <div className="directory-tree">
         {tree.entries[root.path]?.length === 0

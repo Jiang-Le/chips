@@ -71,9 +71,35 @@ export function useDirectoryTree(notify: (message: string) => void) {
       commit({ ...current, expanded });
     } else {
       commit({ ...current, expanded: expanded.add(path) });
-      if (!current.entries[path] && !current.loading.has(path)) void loadDirectory(path);
+      if (!current.loading.has(path)) void loadDirectory(path);
     }
   }, [commit, loadDirectory]);
+
+  const refreshTree = useCallback(async (listing?: NativeDirectoryListing) => {
+    if (listing) {
+      const current = treeRef.current;
+      if (!current || current.root.path !== listing.path) {
+        showTree(listing);
+        return;
+      }
+      pendingReads.current.delete(listing.path);
+      const loading = new Set(current.loading);
+      loading.delete(listing.path);
+      commit({ ...current, entries: { ...current.entries, [listing.path]: listing.entries }, loading });
+    }
+    const root = treeRef.current?.root;
+    if (!root) return;
+    const paths = [root.path];
+    for (const path of paths) {
+      if (treeRef.current?.root !== root) return;
+      if (!listing || path !== root.path) await loadDirectory(path);
+      const current: DirectoryTreeState | undefined = treeRef.current;
+      if (current?.root !== root) return;
+      for (const entry of current.entries[path] ?? []) {
+        if (entry.isDirectory && current.expanded.has(entry.path)) paths.push(entry.path);
+      }
+    }
+  }, [commit, loadDirectory, showTree]);
 
   const createEntry = useCallback(async (parentPath: string, name: string, isDirectory: boolean) => {
     const root = treeRef.current?.root;
@@ -147,5 +173,5 @@ export function useDirectoryTree(notify: (message: string) => void) {
     for (const path of refresh) void loadDirectory(path);
   }, [commit, loadDirectory]);
 
-  return { tree, showTree, closeTree, toggleDirectory, createEntry, removeEntry, renameEntry };
+  return { tree, showTree, closeTree, toggleDirectory, refreshTree, createEntry, removeEntry, renameEntry };
 }

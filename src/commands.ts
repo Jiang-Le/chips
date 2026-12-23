@@ -19,6 +19,7 @@ export const APP_SHORTCUT_COMMANDS = [
   { key: "app:add_cursor_below", commandId: "add_cursor_below", label: "在下方添加光标", source: "编辑器", defaultShortcut: "Mod+Alt+ArrowDown" },
   { key: "app:previous_tab", commandId: "previous_tab", label: "切换到上一标签页", source: "编辑器", defaultShortcut: "Ctrl+Shift+Tab" },
   { key: "app:next_tab", commandId: "next_tab", label: "切换到下一标签页", source: "编辑器", defaultShortcut: "Ctrl+Tab" },
+  { key: "app:sidebar_chips", commandId: "sidebar_chips", label: "切换 Chips 文件", source: "视图", defaultShortcut: "Mod+Shift+E", menuId: "sidebar_chips" },
   { key: "app:sidebar_files", commandId: "sidebar_files", label: "切换文件侧边栏", source: "视图", menuId: "sidebar_files" },
   { key: "app:sidebar_outline", commandId: "sidebar_outline", label: "切换文档大纲", source: "视图", menuId: "sidebar_outline" },
   { key: "app:sidebar_recovery", commandId: "sidebar_recovery", label: "切换恢复快照", source: "视图", menuId: "sidebar_recovery" },

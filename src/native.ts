@@ -50,6 +50,22 @@ export async function readDirectory(path: string): Promise<NativeDirectoryListin
   return invoke<NativeDirectoryListing>("read_directory", { path });
 }
 
+export async function readChipsDirectory(): Promise<NativeDirectoryListing> {
+  return invoke<NativeDirectoryListing>("read_chips_directory");
+}
+
+export async function watchChipsDirectory(): Promise<void> {
+  await invoke("watch_chips_directory");
+}
+
+export async function onChipsDirectoryChanged(callback: () => void): Promise<UnlistenFn> {
+  return getCurrentWebviewWindow().listen("chips-directory-changed", callback);
+}
+
+export async function revealChipsDirectory(): Promise<void> {
+  await invoke("reveal_chips_directory");
+}
+
 export async function createDirectoryEntry(root: string, parent: string, name: string, isDirectory: boolean) {
   return invoke<NativeDirectoryEntry>("create_directory_entry", { root, parent, name, isDirectory });
 }
