@@ -17,7 +17,8 @@ Chips 是一个基于 Tauri 2、CodeMirror 6、React 和 TypeScript 的桌面文
 - 原子文件写入和目录级原生文件监听
 - 双栏文本差异视图
 - 动态 TypeScript 插件 SDK、热加载、插件命令和 CodeMirror Extension 注入点
-- 当前文件运行插件，支持 Python、Node.js 和 Go，并在源文件标签页内显示只读输出
+- Shell 文件识别、语法高亮和函数大纲，支持扩展名、启动配置文件名和首行 shebang
+- 当前文件运行插件，支持 Python、Node.js、Go 和 Shell，并在源文件标签页内显示只读输出
 
 系统剪切、复制和粘贴由 WebView 与 CodeMirror 接入系统剪贴板。系统剪贴板历史没有统一的跨平台 API，当前版本没有读取各平台的历史记录。
 
@@ -78,7 +79,7 @@ export default definePlugin({
 
 插件上下文提供当前文档、全部标签页、对应的 `EditorView`、只读虚拟文档、编辑器组拆分与标签移动、文档事务更新、文件运行、文档内附属视图、自定义标签页和通知接口。文本比较由动态 TypeScript 插件在单个标签中挂载左右两个只读 CodeMirror 视图，插件自行计算差异并生成行级和字符级装饰。
 
-文件运行插件负责识别文件类型、选择 Python、Node.js 或 Go、保存已有文件和组织输出视图。未命名文档通过临时源码文件执行。Rust 原生层只通过 `executeCommand` 提供程序、参数、工作目录和临时文件分离的通用命令执行能力。
+文件运行插件负责识别文件类型、选择 Python、Node.js、Go 或 Shell、保存已有文件和组织输出视图。Shell 支持 `.sh`、`.bash`、`.zsh`、`.ksh`、`.dash`、`.fish`、`.command` 和常见配置文件（如 `.bashrc`、`.zshrc`、`.profile`）；无扩展名脚本可通过首行 shebang 识别。运行时优先采用 shebang 中的解释器和参数（包括 `#!/usr/bin/env bash` 和 `#!/usr/bin/env -S bash -eu`），否则按文件名选择解释器，普通 `.sh` 和未命名 Shell 文档默认使用 `sh`。指定解释器需已安装，不会自动换用其他 Shell。已命名文件先保存，再以文件所在目录为工作目录执行，无需可执行权限。未命名文档通过临时源码文件执行。Rust 原生层只通过 `executeCommand` 提供程序、参数、工作目录和临时文件分离的通用命令执行能力。
 
 运行时插件可以使用 `@chips/plugin` 提供的类型和 `definePlugin`。当前加载器不会解析其他 npm 包的运行时导入。需要第三方库时，可以把依赖打包进单个 `.js` 或 `.mjs` 插件文件。
 

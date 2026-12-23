@@ -16,7 +16,7 @@ import {
   splitEditorGroup,
   type SplitDirection,
 } from "./editor/groups";
-import { buildOutline, languageExtension, languageFromName } from "./editor/languages";
+import { buildOutline, languageExtension, languageFromFile } from "./editor/languages";
 import { chipsTheme } from "./editor/theme";
 import {
   chooseAndReadFile,
@@ -336,7 +336,7 @@ export function App() {
       content: pluginDocument.content,
       encoding: "utf-8",
       lineEnding: "LF",
-      language: pluginDocument.language ?? languageFromName(pluginDocument.name),
+      language: pluginDocument.language ?? languageFromFile(pluginDocument.name, pluginDocument.content),
       languageSource: "manual",
       dirty: false,
       readOnly: pluginDocument.readOnly,
@@ -779,8 +779,8 @@ export function App() {
         ...item,
         path: result.path,
         name,
-        language: languageFromName(name),
-        languageSource: "filename" as const,
+        language: item.languageSource === "manual" ? item.language : languageFromFile(name, item.content),
+        languageSource: item.languageSource === "manual" ? "manual" as const : "filename" as const,
         dirty: false,
         lastModified: result.modifiedMillis,
         diskRevision: result.diskRevision,
@@ -1055,7 +1055,7 @@ export function App() {
     if (!document) return;
     try {
       const file = await readFileAtPath(externalPath, document.encoding);
-      updateDocument(document.id, (current) => ({
+      updateDocument(document.id, (current) => normalizeDocumentLanguage({
         ...current,
         content: file.content,
         lineEnding: file.lineEnding,
@@ -1471,7 +1471,7 @@ export function App() {
     if (activeDocument.path && !activeDocument.dirty) {
       try {
         const file = await readFileAtPath(activeDocument.path, encoding);
-        updateDocument(activeDocument.id, (current) => ({
+        updateDocument(activeDocument.id, (current) => normalizeDocumentLanguage({
           ...current,
           content: file.content,
           encoding,

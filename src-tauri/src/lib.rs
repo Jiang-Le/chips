@@ -21,6 +21,7 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 
 mod chips_directory;
+mod file_runner;
 
 #[derive(Default)]
 struct AppState {
@@ -904,37 +905,7 @@ fn runtime_plugin_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("无法创建文档格式化插件: {error}"))?;
     }
 
-    let runner_directory = directory.join("file-runner");
-    let disabled_runner_directory = directory.join("file-runner.disabled");
-    let runner = runner_directory.join("index.ts");
-    let disabled_runner = disabled_runner_directory.join("index.ts");
-    let runner_source = include_str!("../../examples/plugins/file-runner/index.ts");
-    if !runner.exists() && !disabled_runner.exists() {
-        fs::create_dir_all(&runner_directory)
-            .map_err(|error| format!("无法创建文件运行插件目录: {error}"))?;
-        fs::write(&runner, runner_source)
-            .map_err(|error| format!("无法创建文件运行插件: {error}"))?;
-    } else if runner.exists() {
-        let current = fs::read_to_string(&runner)
-            .map_err(|error| format!("无法读取文件运行插件: {error}"))?;
-        let previous_view_api = current.contains("context.runDocument(")
-            || current.contains("context.openDocumentView(");
-        let missing_unnamed_support =
-            current.contains("context.executeCommand(") && !current.contains("temporaryFile");
-        if previous_view_api || missing_unnamed_support {
-            let backup = runner_directory.join(if previous_view_api {
-                "index.before-open-view-api.ts"
-            } else {
-                "index.before-unnamed-runner.ts"
-            });
-            if !backup.exists() {
-                fs::write(&backup, &current)
-                    .map_err(|error| format!("无法备份旧文件运行插件: {error}"))?;
-            }
-            fs::write(&runner, runner_source)
-                .map_err(|error| format!("无法更新文件运行插件: {error}"))?;
-        }
-    }
+    file_runner::install(&directory)?;
     Ok(directory)
 }
 
@@ -1849,6 +1820,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(temporary.stdout, "TEMPORARY_SOURCE_OK");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executes_shell_scripts_with_relative_files_and_cleans_up_temporary_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("relative.txt"), "RELATIVE_OK").unwrap();
+        let script = directory.path().join("script with spaces;literal.sh");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncat ./relative.txt\nprintf STDERR_OK >&2\nexit 7\n",
+        )
+        .unwrap();
+        let result = execute_command_process(
+            "/bin/sh".into(),
+            vec![script.to_string_lossy().into_owned()],
+            Some(directory.path().to_string_lossy().into_owned()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.stdout, "RELATIVE_OK");
+        assert_eq!(result.stderr, "STDERR_OK");
+        assert_eq!(result.exit_code, Some(7));
+        assert!(!result.succeeded);
+
+        let temporary = execute_command_process(
+            "/bin/sh".into(),
+            vec!["{tempFile}".into()],
+            None,
+            Some(TemporaryFileRequest {
+                content: "#!/bin/sh\nprintf '%s' \"$0\"".into(),
+                suffix: Some(".sh".into()),
+                placeholder: None,
+            }),
+        )
+        .unwrap();
+        assert!(temporary.succeeded);
+        assert!(temporary.stdout.ends_with(".sh"));
+        assert!(!Path::new(&temporary.stdout).exists());
     }
 
     #[test]

@@ -4,6 +4,8 @@ import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import { go } from "@codemirror/lang-go";
+import { StreamLanguage } from "@codemirror/language";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
 import type { LanguageId, OutlineItem } from "../types";
 import { plainTextSyntaxHighlighting } from "./plainText";
 
@@ -23,11 +25,31 @@ const extensionLanguage: Record<string, LanguageId> = {
   py: "python",
   pyw: "python",
   go: "go",
+  sh: "shell",
+  bash: "shell",
+  zsh: "shell",
+  ksh: "shell",
+  dash: "shell",
+  fish: "shell",
+  command: "shell",
 };
 
+const shellNames = new Set([
+  ".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
+  ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".kshrc",
+]);
+const shellShebang = /^\uFEFF?#![ \t]*(?:(?:\S*\/)?env[ \t]+(?:(?:-S|--split-string)[ \t]+)?['"]?)?(?:\S*\/)?(?:sh|bash|zsh|ksh|dash|fish)(?=[ \t'"\r\n]|$)/;
+
 export function languageFromName(name: string): LanguageId {
-  const extension = name.split(".").pop()?.toLowerCase() ?? "";
+  const basename = name.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (shellNames.has(basename)) return "shell";
+  const extension = basename.split(".").pop() ?? "";
   return extensionLanguage[extension] ?? "text";
+}
+
+export function languageFromFile(name: string, content: string): LanguageId {
+  const language = languageFromName(name);
+  return language === "text" && shellShebang.test(content) ? "shell" : language;
 }
 
 function matches(content: string, pattern: RegExp): number {
@@ -38,6 +60,7 @@ export function inferLanguageFromContent(content: string): LanguageId {
   const sample = content.slice(0, 50_000);
   const trimmed = sample.trim();
   if (!trimmed) return "text";
+  if (shellShebang.test(sample)) return "shell";
 
   if ((trimmed.startsWith("{") && trimmed.endsWith("}"))
     || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
@@ -52,7 +75,15 @@ export function inferLanguageFromContent(content: string): LanguageId {
     javascript: 0,
     python: 0,
     go: 0,
+    shell: 0,
   };
+
+  scores.shell += matches(sample, /^\s*(?:echo|printf|source)\s+[^\n]+/gm) * 3;
+  scores.shell += matches(sample, /^\s*(?:export|readonly|local|declare|typeset)\s+[A-Za-z_]\w*=/gm) * 5;
+  scores.shell += matches(sample, /^\s*set\s+-[a-zA-Z]*[eux][a-zA-Z]*(?:\s|$)/gm) * 4;
+  scores.shell += matches(sample, /^\s*(?:if|elif)\s+\[.+\]\s*;?\s*then\b/gm) * 5;
+  scores.shell += matches(sample, /^\s*(?:for|while|until)\s+.+;\s*do\b/gm) * 5;
+  scores.shell += matches(sample, /^\s*(?:function\s+[A-Za-z_]\w*(?:\s*\(\s*\))?|[A-Za-z_]\w*\s*\(\s*\))\s*\{/gm) * 4;
 
   scores.go += matches(sample, /^\s*package\s+[A-Za-z_]\w*\s*$/gm) * 6;
   scores.go += matches(sample, /^\s*func\s+(?:\([^)]*\)\s*)?[A-Za-z_]\w*\s*\(/gm) * 5;
@@ -98,6 +129,8 @@ export function languageExtension(language: LanguageId): Extension {
       return python();
     case "go":
       return go();
+    case "shell":
+      return StreamLanguage.define(shell);
     default:
       return plainTextSyntaxHighlighting;
   }
@@ -131,6 +164,12 @@ export function buildOutline(content: string, language: LanguageId): OutlineItem
       const match = /^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(/.exec(line)
         ?? /^\s*type\s+([A-Za-z_]\w*)\s+(struct|interface)\b/.exec(line);
       if (match) items.push({ label: match[1], detail: line.trimStart().startsWith("type ") ? "类型" : "函数", line: index + 1, level: 1 });
+      return;
+    }
+
+    if (language === "shell") {
+      const match = /^\s*(?:function\s+([A-Za-z_]\w*)\b|([A-Za-z_]\w*)\s*\(\s*\))/.exec(line);
+      if (match) items.push({ label: match[1] ?? match[2], detail: "函数", line: index + 1, level: 1 });
       return;
     }
 

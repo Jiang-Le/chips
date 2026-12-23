@@ -23,7 +23,7 @@ declare module "@chips/plugin" {
     content: string;
     encoding: "utf-8" | "gb2312" | "latin1";
     lineEnding: "LF" | "CRLF";
-    language: "text" | "markdown" | "json" | "javascript" | "python" | "go";
+    language: "text" | "markdown" | "json" | "javascript" | "python" | "go" | "shell";
     dirty: boolean;
     readOnly?: boolean;
     pluginViewKey?: string;
@@ -34,7 +34,7 @@ declare module "@chips/plugin" {
     key: string;
     name: string;
     content: string;
-    language?: "text" | "markdown" | "json" | "javascript" | "python" | "go";
+    language?: "text" | "markdown" | "json" | "javascript" | "python" | "go" | "shell";
     readOnly?: boolean;
   }
 
@@ -48,7 +48,7 @@ declare module "@chips/plugin" {
 
   export interface PluginEditorOptions {
     readOnly?: boolean;
-    language?: "text" | "markdown" | "json" | "javascript" | "python" | "go";
+    language?: "text" | "markdown" | "json" | "javascript" | "python" | "go" | "shell";
   }
 
   export interface PluginCommandResult {

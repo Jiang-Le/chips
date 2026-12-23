@@ -27,10 +27,81 @@ function fileExtension(path?: string): string {
 
 function parentDirectory(path: string): string | undefined {
   const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return separator > 0 ? path.slice(0, separator) : undefined;
+  if (separator < 0) return undefined;
+  if (separator === 0 || (separator === 2 && /^[A-Za-z]:/.test(path))) return path.slice(0, separator + 1);
+  return path.slice(0, separator);
+}
+
+const shellPrograms = new Set(["sh", "bash", "zsh", "ksh", "dash", "fish"]);
+
+function shebangWords(line: string): string[] | undefined {
+  const words: string[] = [];
+  let word = "";
+  let quote: string | undefined;
+  let escaped = false;
+  let started = false;
+  for (const character of line) {
+    if (escaped) {
+      word += character;
+      escaped = false;
+    } else if (character === "\\" && quote !== "'") {
+      escaped = true;
+      started = true;
+    } else if (quote) {
+      if (character === quote) quote = undefined;
+      else word += character;
+    } else if (character === "'" || character === '"') {
+      quote = character;
+      started = true;
+    } else if (/\s/.test(character)) {
+      if (started) { words.push(word); word = ""; started = false; }
+    } else {
+      word += character;
+      started = true;
+    }
+  }
+  if (quote || escaped) return undefined;
+  if (started) words.push(word);
+  return words;
+}
+
+function shellRunner(document: EditorDocument): Runner | undefined {
+  let program = "sh";
+  let arguments_: string[] = [];
+  const shebang = /^\uFEFF?#!([^\r\n]*)/.exec(document.content);
+  if (shebang) {
+    const words = shebangWords(shebang[1]);
+    if (!words?.length) return undefined;
+    program = words.shift()!;
+    if (program.split(/[\\/]/).pop() === "env") {
+      if (words[0] === "-S" || words[0] === "--split-string") {
+        words.shift();
+        const split = shebangWords(words.shift() ?? "");
+        if (!split) return undefined;
+        words.unshift(...split);
+      }
+      program = words.shift() ?? "";
+    }
+    if (!shellPrograms.has(program.split(/[\\/]/).pop() ?? "")) return undefined;
+    arguments_ = words;
+  } else {
+    const name = (document.path ?? document.name).split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    const extension = fileExtension(name);
+    if (shellPrograms.has(extension)) program = extension;
+    else if (/^\.bash(?:rc|_profile|_login|_logout)$/.test(name)) program = "bash";
+    else if (/^\.(?:zshrc|zshenv|zprofile|zlogin|zlogout)$/.test(name)) program = "zsh";
+    else if (name === ".kshrc") program = "ksh";
+  }
+  return {
+    programs: [program],
+    arguments: [...arguments_, document.path ?? "{tempFile}"],
+    workingDirectory: document.path ? parentDirectory(document.path) : undefined,
+    ...(!document.path ? { temporaryFile: { content: document.content, suffix: ".sh" } } : {}),
+  };
 }
 
 function runnerFor(document: EditorDocument): Runner | undefined {
+  if (document.language === "shell") return shellRunner(document);
   if (!document.path) {
     if (document.language === "python") {
       return {
@@ -105,15 +176,15 @@ export default definePlugin({
     contextMenu: true,
     isEnabled(context) {
       const document = context.getActiveDocument();
-      if (document.readOnly || !["python", "javascript", "go"].includes(document.language)) return false;
-      return !document.path || Boolean(runnerFor(document));
+      if (document.readOnly) return false;
+      return Boolean(runnerFor(document));
     },
     async run(context) {
       const source = context.getActiveDocument();
       if (source.path && !await context.saveDocument(source.id)) return;
       const document = context.getDocuments().find((candidate) => candidate.id === source.id);
       const runner = document && runnerFor(document);
-      if (!document || !runner) throw new Error("当前文件扩展名不支持直接运行");
+      if (!document || !runner) throw new Error("当前文件类型或 Shell 解释器不支持直接运行");
 
       context.notify(`正在运行 ${document.name}`);
       const result = await execute(context, runner);

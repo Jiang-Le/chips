@@ -26,6 +26,7 @@ export const LANGUAGE_OPTIONS: Array<{ value: LanguageId; label: string }> = [
   { value: "javascript", label: "JavaScript / TypeScript" },
   { value: "python", label: "Python" },
   { value: "go", label: "Go" },
+  { value: "shell", label: "Shell" },
 ];
 
 export const EMPTY_CURSOR: CursorInfo = {

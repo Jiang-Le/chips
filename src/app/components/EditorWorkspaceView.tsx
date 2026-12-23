@@ -2,7 +2,7 @@ import type { MutableRefObject } from "react";
 import type { EditorView } from "@codemirror/view";
 import type { EditorWorkspace, GroupLayout } from "../../editor/groups";
 import { getEditorGroup } from "../../editor/groups";
-import { inferLanguageFromContent } from "../../editor/languages";
+import { inferLanguageFromContent, languageFromFile } from "../../editor/languages";
 import { EditorSurface } from "../../editor/EditorSurface";
 import { PluginViewHost } from "../../plugins/PluginViewHost";
 import type { PluginContext, PluginView } from "../../plugins/sdk";
@@ -187,7 +187,10 @@ export function EditorWorkspaceView({
                     extraExtensionsKey={`${runtimePluginRevision}:${pluginExtensionRevision}:${document.language}:${document.readOnly ? 1 : 0}`}
                     onChange={(id, content) => onUpdateDocument(id, (current) => {
                       const languageSource = current.languageSource ?? (current.path ? "filename" : "auto");
-                      return { ...current, content, language: !current.path && languageSource === "auto" ? inferLanguageFromContent(content) : current.language, languageSource, dirty: true };
+                      const language = languageSource === "filename"
+                        ? languageFromFile(current.name, content)
+                        : !current.path && languageSource === "auto" ? inferLanguageFromContent(content) : current.language;
+                      return { ...current, content, language, languageSource, dirty: true };
                     })}
                     onCursor={(info) => {
                       const currentGroup = getEditorGroup(workspace);
